@@ -38,6 +38,11 @@ from .recursive import (
     create_recursive_model
 )
 
+from .classification import (
+    GPTForSequenceClassification,
+    create_classification_model
+)
+
 # Use modern implementation as default
 GPTLanguageModel = ModernGPTLanguageModel
 create_model = create_modern_model
@@ -67,6 +72,7 @@ __all__ = [
     "ModernGPTLanguageModel",
     "ClassicGPTLanguageModel",
     "RecursiveGPTLanguageModel",  # Recursive reasoning variant
+    "GPTForSequenceClassification",  # Sequence classification
 
     # Modern attention mechanisms
     "GroupedQueryAttention",
@@ -102,5 +108,6 @@ __all__ = [
     "create_optimal_model",  # Best defaults
     "create_classic_model",
     "create_recursive_model",  # Recursive variant
+    "create_classification_model",  # Sequence classification
     "create_model_factory"
 ]

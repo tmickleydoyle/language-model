@@ -7,5 +7,12 @@ text data for model training and fine-tuning.
 
 from .dataset import TextDataset
 from .instruction_dataset import InstructionDataset, AlpacaDataset, create_instruction_dataset
+from .classification_dataset import ClassificationDataset
 
-__all__ = ["TextDataset", "InstructionDataset", "AlpacaDataset", "create_instruction_dataset"]
+__all__ = [
+    "TextDataset",
+    "InstructionDataset",
+    "AlpacaDataset",
+    "create_instruction_dataset",
+    "ClassificationDataset",
+]

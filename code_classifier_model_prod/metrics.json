@@ -1,0 +1,7 @@
+{
+  "best_val_accuracy": 0.9840625,
+  "test_accuracy": 0.98275,
+  "test_loss": 0.07805071429309451,
+  "total_epochs": 11,
+  "training_time_minutes": 3333.7809269984564
+}
