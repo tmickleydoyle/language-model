@@ -1,0 +1,13 @@
+{
+  "num_classes": 2,
+  "label_map": {
+    "benign": 0,
+    "malicious": 1
+  },
+  "id_to_label": {
+    "0": "benign",
+    "1": "malicious"
+  },
+  "max_length": 512,
+  "vocab_size": 32000
+}
