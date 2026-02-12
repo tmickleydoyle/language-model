@@ -1,0 +1,102 @@
+[
+  {
+    "prompt": "Build a CLI tool that",
+    "completion": "Build a CLI tool that can handle multiple concurrent requests."
+  },
+  {
+    "prompt": "Parse the JSON response and",
+    "completion": "Parse the JSON response and print the value of the key 'name' in the JSON object.\n{\n \"name\": \"John\",\n \"age\": 30,\n \"city\": \"New York\"\n}"
+  },
+  {
+    "prompt": "Sort the linked list by",
+    "completion": "Sort the linked list by the value of the value of the node at the given index.\n[3, 5, 7, 9]"
+  },
+  {
+    "prompt": "Connect to the PostgreSQL database",
+    "completion": "Connect to the PostgreSQL database, execute a multi-step process to retrieve data from a specific table, and then output the results in a structured format."
+  },
+  {
+    "prompt": "Validate the email address",
+    "completion": "Validate the email address of a given string using regular expressions.\nString: \"example@example.com\""
+  },
+  {
+    "prompt": "Convert the binary tree to",
+    "completion": "Convert the binary tree to a binary search tree."
+  },
+  {
+    "prompt": "Set up a WebSocket server",
+    "completion": "Set up a WebSocket server in Python using the Flask framework."
+  },
+  {
+    "prompt": "Calculate the Fibonacci sequence",
+    "completion": "Calculate the Fibonacci sequence up to the nth term."
+  },
+  {
+    "prompt": "Encrypt the user password using",
+    "completion": "Encrypt the user password using a custom encryption algorithm."
+  },
+  {
+    "prompt": "Deploy the application to",
+    "completion": "Deploy the application to a web application using the Flask framework. The application should have two endpoints:\n\n1. /hello\n2. /world\n\nThe application should have a single route /hello\n\n1. /hello\n2. /world\n\n"
+  },
+  {
+    "prompt": "Merge two sorted arrays",
+    "completion": "Merge two sorted arrays of integers into a single sorted array.\narr1 = [1, 3, 5]\narr2 = [2, 4, 6]"
+  },
+  {
+    "prompt": "Handle the timeout exception",
+    "completion": "Handle the timeout exception in the following code to handle any exceptions that might occur during the execution of the program.\ndef get_data(data):\n if data.count == 0:\n return None\n else:\n return None"
+  },
+  {
+    "prompt": "Serialize the object to",
+    "completion": "Serialize the object to a string.\nmy_list = [\"apple\", \"banana\", \"cherry\"]"
+  },
+  {
+    "prompt": "Render the HTML template with",
+    "completion": "Render the HTML template with a specific title.\nHello World!"
+  },
+  {
+    "prompt": "Schedule a background task that",
+    "completion": "Schedule a background task that is able to create a function that takes a string as input and returns a new string with all the characters in the input string reversed.\n\nExample:\n\nInput: \"Hello World!\"\nOutput: \"Hello World!\"\n\nExample:"
+  },
+  {
+    "prompt": "Normalize the database schema",
+    "completion": "Normalize the database schema to be \"user_id\".\nTable name: users\nColumns: id, name, email"
+  },
+  {
+    "prompt": "Traverse the graph using",
+    "completion": "Traverse the graph using a dictionary.\n\nFor example, if the graph is:\n\nThe graph is:\n\nThe graph is:\n\nThe graph is:\n\nThe graph is:\n\nThe graph is:\n\nThe graph is:\n"
+  },
+  {
+    "prompt": "Configure the logging middleware",
+    "completion": "Configure the logging middleware in the following code snippet:\n\ndef log_last_log_last_log_last_log_last_log_last_log_last_file(file_path):\n log_last_log_last_log_"
+  },
+  {
+    "prompt": "Stream the file contents to",
+    "completion": "Stream the file contents to a new line.\n\nThe file should be created in the same directory as the original file.\n\nThe file should be created in the same directory as the original file.\n\nThe file should be created in the same directory as the original"
+  },
+  {
+    "prompt": "Authenticate the user with OAuth",
+    "completion": "Authenticate the user with OAuth's API."
+  },
+  {
+    "prompt": "Generate a random UUID for",
+    "completion": "Generate a random UUID for a given string."
+  },
+  {
+    "prompt": "Compress the image before",
+    "completion": "Compress the image before the image is moved to the right.\n\nThe image is a 2D array of size (m, n) where m is the number of rows and n is the number of columns.\n\nThe image is a square matrix of size ("
+  },
+  {
+    "prompt": "Monitor the CPU usage and",
+    "completion": "Monitor the CPU usage and memory usage of a system.\n\nI have a large dataset of 10,000 samples.\n\nI have a large dataset of 10,000 samples.\n\nI have a large dataset of 10,000 samples.\n\nI want to"
+  },
+  {
+    "prompt": "Cache the API response in",
+    "completion": "Cache the API response in a dictionary.\n{\n \"id\": 1,\n \"name\": \"John Doe\",\n \"age\": 30,\n \"address\": {\n \"address\": \"123 John Doe\",\n \"address\": {\n \"address\": \"123"
+  },
+  {
+    "prompt": "Paginate the query results",
+    "completion": "Paginate the query results in the following SQL query:\nSELECT * FROM products WHERE price > $1\nSELECT * FROM products WHERE price > $1\nSELECT * FROM products WHERE price > $1"
+  }
+]

@@ -1,0 +1,17 @@
+{
+  "best_val_loss": 1.2903615069389343,
+  "best_val_ppl": 3.6341000707084614,
+  "total_epochs": 30,
+  "training_time_minutes": 2140.02414740324,
+  "total_params": 21880200,
+  "vocab_size": 16000,
+  "hyperparameters": {
+    "batch_size": 32,
+    "gradient_accumulation": 2,
+    "muon_lr": 0.0002,
+    "adamw_lr": 3e-05,
+    "label_smoothing": 0.05,
+    "grad_clip": 1.0,
+    "warmup_ratio": 0.1
+  }
+}

@@ -120,23 +120,23 @@ class Config:
     n_layer: int = 12
     block_size: int = 2048
     dropout: float = 0.1
-    
+
     # Modern architecture components
-    attention_type: str = 'gqa'  # Options: 'gqa', 'mla', 'swa'
-    position_encoding_type: str = 'rope'  # Options: 'rope', 'cope'
+    attention_type: str = "gqa"  # Options: 'gqa', 'mla', 'swa'
+    position_encoding_type: str = "rope"  # Options: 'rope', 'cope'
     use_moe: bool = False
-    
+
     # Advanced attention settings
     n_kv_head: Optional[int] = None  # Auto-calculated if None
     sliding_window_size: int = 4096
-    
+
     # MoE settings
     num_experts: int = 8
     top_k_experts: int = 2
     expert_capacity_factor: float = 1.0
     expert_hidden_factor: float = 0.5
     load_balancing_loss_weight: float = 0.01
-    
+
     # Position encoding settings
     kv_latent_dim: Optional[int] = None  # Auto-calculated for MLA
     v_head_dim: Optional[int] = None  # Auto-calculated for MLA
@@ -349,12 +349,14 @@ class Config:
     def save(self, file_path: str) -> None:
         """Save config to JSON file."""
         from .utils.helpers import save_config_to_json
+
         save_config_to_json(self, file_path)
 
     @classmethod
-    def load(cls, file_path: str) -> 'Config':
+    def load(cls, file_path: str) -> "Config":
         """Load config from JSON file."""
         from .utils.helpers import load_config_from_json
+
         config_instance = load_config_from_json(file_path)
         return config_instance
 
@@ -391,43 +393,37 @@ class Config:
         """
         return cls(
             # Architecture - right-sized for limited data (~15-20M params)
-            n_embd=384,           # Reduced from 768 (halves embedding params)
-            n_head=6,             # 6 heads, 64 dim each = 384
-            n_layer=6,            # 6 layers (reduced from 12)
+            n_embd=384,  # Reduced from 768 (halves embedding params)
+            n_head=6,  # 6 heads, 64 dim each = 384
+            n_layer=6,  # 6 layers (reduced from 12)
             block_size=block_size,  # Shorter context for efficiency
-            dropout=0.2,          # Higher dropout for regularization
-
+            dropout=0.2,  # Higher dropout for regularization
             # Keep modern features that help at small scale
-            attention_type='gqa',  # GQA still efficient
-            position_encoding_type='rope',  # RoPE for position
-            use_moe=False,         # No MoE for small models (overkill)
-            n_kv_head=2,          # Minimal KV heads for GQA
-
+            attention_type="gqa",  # GQA still efficient
+            position_encoding_type="rope",  # RoPE for position
+            use_moe=False,  # No MoE for small models (overkill)
+            n_kv_head=2,  # Minimal KV heads for GQA
             # Vocabulary
             vocab_size=vocab_size,
-
             # Training - conservative for small data
-            batch_size=32,        # Moderate batch size
-            max_epochs=100,       # Allow many epochs for small data
-            learning_rate=3e-4,   # Standard learning rate
-            weight_decay=0.1,     # Higher regularization for small data
-            use_scheduler=True,   # Use LR scheduling
-            warmup_epochs=10,     # Warm up learning rate
-            eval_interval=5,      # Evaluate frequently
-            eval_iters=50,        # Fewer eval iterations
-            save_interval=20,     # Save less frequently
+            batch_size=32,  # Moderate batch size
+            max_epochs=100,  # Allow many epochs for small data
+            learning_rate=3e-4,  # Standard learning rate
+            weight_decay=0.1,  # Higher regularization for small data
+            use_scheduler=True,  # Use LR scheduling
+            warmup_epochs=10,  # Warm up learning rate
+            eval_interval=5,  # Evaluate frequently
+            eval_iters=50,  # Fewer eval iterations
+            save_interval=20,  # Save less frequently
             max_batches_per_epoch=200,  # Limit batches per epoch
-
             # Generation
             default_max_tokens=100,
             default_temperature=0.8,
             default_top_k=50,
-
             # System
             device=device,
             seed=42,
             fp16=False,  # MPS doesn't benefit from fp16
-
             # Logging
             log_level="INFO",
         )
@@ -455,34 +451,146 @@ class Config:
             n_head=4,
             n_layer=4,
             block_size=128,
-            dropout=0.3,           # Increased from 0.2
-
+            dropout=0.3,  # Increased from 0.2
             # Simple architecture
-            attention_type='gqa',
-            position_encoding_type='rope',
+            attention_type="gqa",
+            position_encoding_type="rope",
             use_moe=False,
             n_kv_head=1,
-
             # Vocabulary
             vocab_size=vocab_size,
-
             # Training - stronger regularization
             batch_size=32,
             max_epochs=50,
-            learning_rate=3e-4,    # Reduced from 5e-4
-            weight_decay=0.2,      # Increased from 0.1
+            learning_rate=3e-4,  # Reduced from 5e-4
+            weight_decay=0.2,  # Increased from 0.1
             use_scheduler=True,
             warmup_epochs=5,
             eval_interval=5,
             eval_iters=30,
             save_interval=10,
             max_batches_per_epoch=100,
-
             # Generation
             default_max_tokens=50,
             default_temperature=0.8,
             default_top_k=40,
+            # System
+            device=device,
+            seed=42,
+            fp16=False,
+            log_level="INFO",
+        )
 
+    @classmethod
+    def autocomplete_preset(
+        cls,
+        device: Optional[str] = None,
+    ) -> "Config":
+        """Create an autocomplete model configuration (~22M parameters).
+
+        Optimized for in-browser text generation of agentic coding prompts.
+        Uses a 16K vocabulary BPE tokenizer and 512 context window.
+        Trained with Muon+AdamW hybrid optimizer.
+
+        Note: ~22M params (not ~16M) due to xSwiGLU having 4 projections
+        per block (gate, up, down, expand). INT8 quantized: ~22MB.
+
+        Training data is quality-filtered (~300-500K prompts) so epochs and
+        dropout are tuned for a smaller but higher-signal dataset.
+
+        Args:
+            device: Device override (auto-detected if None)
+
+        Returns:
+            Config object with autocomplete model settings
+        """
+        return cls(
+            # Architecture (~22M params with xSwiGLU)
+            n_embd=384,
+            n_head=6,
+            n_layer=8,
+            block_size=512,
+            dropout=0.15,
+            # Modern features
+            attention_type="gqa",
+            position_encoding_type="rope",
+            use_moe=False,
+            n_kv_head=2,
+            # Vocabulary
+            vocab_size=16000,
+            # Training — more epochs + stronger regularization for smaller dataset
+            batch_size=32,
+            max_epochs=40,
+            learning_rate=3e-5,
+            weight_decay=0.01,
+            use_scheduler=True,
+            warmup_epochs=2,
+            eval_interval=5,
+            eval_iters=50,
+            save_interval=5,
+            max_batches_per_epoch=5000,
+            grad_clip=1.0,
+            # Generation
+            default_max_tokens=15,
+            default_temperature=0.2,
+            default_top_k=5,
+            # System
+            device=device,
+            seed=42,
+            fp16=False,
+            log_level="INFO",
+        )
+
+    @classmethod
+    def sft_preset(
+        cls,
+        device: Optional[str] = None,
+    ) -> "Config":
+        """Create a supervised fine-tuning configuration for coding autocomplete.
+
+        Matches the autocomplete base model architecture exactly (~22M params)
+        with fine-tuning-appropriate hyperparameters: lower learning rate,
+        higher dropout/weight decay for regularization, fewer epochs.
+
+        Designed to fine-tune a pretrained autocomplete checkpoint on
+        (prompt -> code) pairs with masked loss on code tokens only.
+
+        Args:
+            device: Device override (auto-detected if None)
+
+        Returns:
+            Config object with SFT settings
+        """
+        return cls(
+            # Architecture — must match base model exactly
+            n_embd=384,
+            n_head=6,
+            n_layer=8,
+            block_size=512,
+            dropout=0.15,
+            # Modern features — match base model
+            attention_type="gqa",
+            position_encoding_type="rope",
+            use_moe=False,
+            n_kv_head=2,
+            # Vocabulary — must match base model tokenizer
+            vocab_size=16000,
+            # Training — lower LR, stronger regularization for fine-tuning
+            batch_size=8,
+            max_epochs=20,
+            learning_rate=3e-6,
+            weight_decay=0.05,
+            use_scheduler=True,
+            warmup_epochs=1,
+            eval_interval=1,
+            eval_iters=50,
+            save_interval=2,
+            max_batches_per_epoch=1000,
+            grad_clip=1.0,
+            # Generation
+            default_max_tokens=100,
+            default_temperature=0.7,
+            default_top_k=50,
             # System
             device=device,
             seed=42,
