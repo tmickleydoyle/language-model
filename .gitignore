@@ -47,6 +47,9 @@ decoder.txt
 # Training data
 data/
 
+# ONNX exports (full-precision too large for GitHub)
+onnx_export/*/model.onnx
+
 # Checkpoints and models
 checkpoints/
 *_checkpoints/
