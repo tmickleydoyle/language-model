@@ -31,7 +31,7 @@ DATA_DIR = PROJECT_ROOT / "data" / "autocomplete"
 TOKENIZER_PATH = PROJECT_ROOT / "models" / "tokenizer_autocomplete"
 OUTPUT_DIR = PROJECT_ROOT / "data" / "tokenized_autocomplete"
 
-MAX_TOKENS_PER_PROMPT = 256
+MAX_TOKENS_PER_PROMPT = 384
 
 # Global tokenizer for multiprocessing workers
 _tokenizer = None

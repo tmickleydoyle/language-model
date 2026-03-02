@@ -46,6 +46,21 @@ SAMPLE_PROMPTS = [
     "Add error handling for",
 ]
 
+# Syntactically constrained prompts where the next 1-3 tokens are highly predictable
+# (e.g., "import numpy as" → "np"), used for high-confidence generation eval.
+HIGH_CONFIDENCE_PROMPTS = [
+    "import numpy as",
+    "def __init__(self,",
+    "for i in range(",
+    "if x is not",
+    "from collections import",
+    "except Exception as",
+    "with open(filename,",
+    "return self.",
+    'print(f"',
+    "class MyClass(",
+]
+
 # Prompts designed to test whether the model produces specific vs generic completions.
 # After quality-filtered training, these should yield more detailed continuations
 # (e.g. mentioning types, edge cases, constraints) rather than vague one-liners.
@@ -121,6 +136,54 @@ def generate_completion(
         generated = generated[: generated.index(eos_id)]
 
     return tokenizer.decode(generated, skip_special_tokens=True)
+
+
+@torch.no_grad()
+def generate_high_confidence(
+    model,
+    tokenizer: HFTokenizer,
+    prompt: str,
+    device: str,
+    confidence_threshold: float = 0.95,
+    max_new_tokens: int = 30,
+) -> tuple[str, list[float], float | None]:
+    """Generate tokens one at a time, stopping when confidence drops below threshold.
+
+    Returns the completed text, a list of per-token confidences, and the
+    probability of the first rejected token (None if stopped due to EOS or
+    max tokens). Uses greedy decoding with no temperature scaling so that
+    predictions reflect the model's raw confidence.
+    """
+    model.eval()
+    tokens = tokenizer.encode(prompt)
+    input_ids = torch.tensor(
+        [tokenizer.BOS_TOKEN_ID] + tokens,
+        dtype=torch.long,
+        device=device,
+    ).unsqueeze(0)
+
+    confidences: list[float] = []
+    first_rejected_prob: float | None = None
+
+    for _ in range(max_new_tokens):
+        logits, _ = model(input_ids)
+        next_logits = logits[:, -1, :]
+        probs = torch.softmax(next_logits, dim=-1)
+        max_prob, next_token = probs.max(dim=-1)
+
+        if max_prob.item() < confidence_threshold:
+            first_rejected_prob = max_prob.item()
+            break
+
+        if next_token.item() == tokenizer.EOS_TOKEN_ID:
+            break
+
+        confidences.append(max_prob.item())
+        input_ids = torch.cat([input_ids, next_token.unsqueeze(0).unsqueeze(0)], dim=1)
+
+    generated = input_ids[0].tolist()
+    text = tokenizer.decode(generated, skip_special_tokens=True)
+    return text, confidences, first_rejected_prob
 
 
 def detect_device() -> str:

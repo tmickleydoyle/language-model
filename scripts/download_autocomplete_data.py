@@ -8,12 +8,12 @@ CodeSearchNet) for diversity.
 Quality filters applied to OpenCodeInstruct:
 - tests_execution_status contains "pass"
 - average_test_score in top percentile (configurable cutoff)
-- Instruction length 50-800 chars
-- Code (output) length 100-2000 chars
+- Instruction length 30-1200 chars
+- Code (output) length 50-3000 chars
 - ASCII ratio >= 0.85
 - MD5 deduplication
 
-Expected output: ~300K-500K high-quality prompts (down from 2.5M unfiltered).
+Expected output: ~800K-1.2M high-quality prompts (down from 2.5M unfiltered).
 
 Outputs deduplicated, cleaned text to data/autocomplete/train.jsonl and val.jsonl (90/10).
 """
@@ -47,15 +47,15 @@ RANDOM_SEED = 42
 
 # Text validation thresholds
 MIN_LENGTH = 10
-MAX_CHAR_LENGTH = 1024
+MAX_CHAR_LENGTH = 1500
 MIN_ASCII_RATIO = 0.85
 
 # Quality filter thresholds for OpenCodeInstruct
-MIN_INSTRUCTION_LENGTH = 50
-MAX_INSTRUCTION_LENGTH = 800
-MIN_CODE_LENGTH = 100
-MAX_CODE_LENGTH = 2000
-TEST_SCORE_PERCENTILE = 0.60  # Keep top 40% (scores above 60th percentile)
+MIN_INSTRUCTION_LENGTH = 30
+MAX_INSTRUCTION_LENGTH = 1200
+MIN_CODE_LENGTH = 50
+MAX_CODE_LENGTH = 3000
+TEST_SCORE_PERCENTILE = 0.50  # Keep top 50% (scores above 50th percentile)
 
 # Patterns to strip from text
 CLEANING_PATTERNS = [

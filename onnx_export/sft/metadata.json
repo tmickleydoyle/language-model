@@ -1,14 +1,14 @@
 {
-  "model_type": "autocomplete",
+  "model_type": "sft",
   "vocab_size": 16000,
   "max_length": 512,
-  "n_embd": 384,
-  "n_head": 6,
-  "n_layer": 8,
+  "n_embd": 512,
+  "n_head": 8,
+  "n_layer": 12,
   "generation_defaults": {
-    "max_new_tokens": 15,
-    "temperature": 0.2,
-    "top_k": 5,
+    "max_new_tokens": 100,
+    "temperature": 0.7,
+    "top_k": 50,
     "stop_tokens": [
       "<eos>"
     ]

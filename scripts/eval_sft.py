@@ -41,14 +41,14 @@ BATCH_SIZE = 8
 EVAL_BATCHES = 200
 
 SAMPLE_PROMPTS = [
-    "Write a Python function to reverse a string.",
-    "Create a function that checks if a number is prime.",
-    "Implement a binary search algorithm.",
-    "Write a function to find duplicates in a list.",
-    "Create a REST API endpoint that returns user data.",
-    "Write a function to merge two sorted arrays.",
-    "Implement a stack data structure.",
-    "Write a function to validate an email address.",
+    "Write a Python function to reverse a string. ",
+    "Create a function that checks if a number is prime. ",
+    "Implement a binary search algorithm. ",
+    "Write a function to find duplicates in a list. ",
+    "Create a REST API endpoint that returns user data. ",
+    "Write a function to merge two sorted arrays. ",
+    "Implement a stack data structure. ",
+    "Write a function to validate an email address. ",
 ]
 
 
@@ -306,7 +306,7 @@ def main() -> None:
     logger.info("Temperature Comparison")
     logger.info("-" * 40)
 
-    test_prompt = "Write a Python function to reverse a string."
+    test_prompt = "Write a Python function "
     for temp in [0.2, 0.5, 0.7, 1.0]:
         completion = generate_completion(
             sft_model,

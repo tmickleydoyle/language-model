@@ -542,13 +542,73 @@ class Config:
         )
 
     @classmethod
+    def autocomplete_large_preset(
+        cls,
+        device: Optional[str] = None,
+    ) -> "Config":
+        """Create a large autocomplete model configuration (~54M parameters).
+
+        Scaled-up version of autocomplete_preset for higher-quality completions.
+        Uses 512-dim embeddings, 8 GQA heads, 12 layers with xSwiGLU FFN.
+        Sized via Chinchilla scaling for ~305M unique tokens (15 epochs).
+
+        Parameter breakdown:
+          - xSwiGLU hidden_dim=1365, 4 projections x 512x1365 per block
+          - ~3.7M/block x 12 blocks = ~45.6M
+          - Embedding 16K x 512 = ~8.2M
+          - Total: ~53.8M parameters
+
+        Args:
+            device: Device override (auto-detected if None)
+
+        Returns:
+            Config object with large autocomplete model settings
+        """
+        return cls(
+            # Architecture (~54M params with xSwiGLU)
+            n_embd=512,
+            n_head=8,
+            n_layer=12,
+            block_size=512,
+            dropout=0.12,
+            # Modern features
+            attention_type="gqa",
+            position_encoding_type="rope",
+            use_moe=False,
+            n_kv_head=2,
+            # Vocabulary
+            vocab_size=16000,
+            # Training — larger model + more data = lower LR, fewer epochs
+            batch_size=16,
+            max_epochs=15,
+            learning_rate=1e-5,
+            weight_decay=0.01,
+            use_scheduler=True,
+            warmup_epochs=2,
+            eval_interval=5,
+            eval_iters=50,
+            save_interval=5,
+            max_batches_per_epoch=5000,
+            grad_clip=1.0,
+            # Generation
+            default_max_tokens=15,
+            default_temperature=0.2,
+            default_top_k=5,
+            # System
+            device=device,
+            seed=42,
+            fp16=False,
+            log_level="INFO",
+        )
+
+    @classmethod
     def sft_preset(
         cls,
         device: Optional[str] = None,
     ) -> "Config":
         """Create a supervised fine-tuning configuration for coding autocomplete.
 
-        Matches the autocomplete base model architecture exactly (~22M params)
+        Matches the autocomplete_large_preset architecture exactly (~54M params)
         with fine-tuning-appropriate hyperparameters: lower learning rate,
         higher dropout/weight decay for regularization, fewer epochs.
 
@@ -563,9 +623,9 @@ class Config:
         """
         return cls(
             # Architecture — must match base model exactly
-            n_embd=384,
-            n_head=6,
-            n_layer=8,
+            n_embd=512,
+            n_head=8,
+            n_layer=12,
             block_size=512,
             dropout=0.15,
             # Modern features — match base model
@@ -578,7 +638,7 @@ class Config:
             # Training — lower LR, stronger regularization for fine-tuning
             batch_size=8,
             max_epochs=20,
-            learning_rate=3e-6,
+            learning_rate=2e-6,
             weight_decay=0.05,
             use_scheduler=True,
             warmup_epochs=1,

@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Train a causal language model for autocomplete on agentic coding prompts.
+"""Train a ~54M param causal LM for autocomplete on agentic coding prompts.
 
 Uses the pre-tokenized autocomplete data to train a ModernGPTLanguageModel
-for next-token prediction. Designed for browser deployment via ONNX.
+(512d, 8h, 12L) for next-token prediction. Sized via Chinchilla scaling
+for ~305M unique tokens. Designed for browser deployment via ONNX.
 
 Hyperparameters:
-  - Muon LR: 2e-4, AdamW LR: 3e-5
-  - Batch size: 32, gradient accumulation: 2 (effective 64)
+  - Muon LR: 8e-5, AdamW LR: 1e-5
+  - Batch size: 16, gradient accumulation: 4 (effective 64)
   - Warmup: 10%, cosine decay
-  - Epochs: 20 with early stopping (patience=5)
+  - Epochs: 15 with early stopping (patience=5)
   - Label smoothing: 0.05
   - Max batches per epoch: 5000
 """
@@ -42,12 +43,12 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # --- Hyperparameters ---
-EPOCHS = 20
-BATCH_SIZE = 32
+EPOCHS = 15
+BATCH_SIZE = 16
 BLOCK_SIZE = 512
-GRADIENT_ACCUMULATION_STEPS = 2
-MUON_LR = 2e-4
-ADAMW_LR = 3e-5
+GRADIENT_ACCUMULATION_STEPS = 4
+MUON_LR = 8e-5
+ADAMW_LR = 1e-5
 MOMENTUM = 0.95
 NS_STEPS = 5
 WEIGHT_DECAY = 0.01
@@ -57,8 +58,8 @@ LABEL_SMOOTHING = 0.05
 GRAD_CLIP = 1.0
 EVAL_BATCHES = 100
 LOG_INTERVAL = 100
-SAMPLE_INTERVAL_EPOCHS = 3
-CHECKPOINT_INTERVAL_EPOCHS = 5
+SAMPLE_INTERVAL_EPOCHS = 2
+CHECKPOINT_INTERVAL_EPOCHS = 3
 
 # Paths
 DATA_DIR = PROJECT_ROOT / "data" / "tokenized_autocomplete"
@@ -220,7 +221,7 @@ def main() -> None:
     val_dataset = AutocompleteDataset(val_tokens, BLOCK_SIZE)
 
     # Create config and model
-    config = Config.autocomplete_preset(device=device)
+    config = Config.autocomplete_large_preset(device=device)
     config.vocab_size = vocab_size
 
     logger.info("Creating model...")

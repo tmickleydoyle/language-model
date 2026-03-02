@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Supervised fine-tuning (SFT) of a pretrained autocomplete model.
+"""Supervised fine-tuning (SFT) of a pretrained autocomplete model (~54M params).
 
 Loads a pretrained base model checkpoint and fine-tunes it on individual
 prompt examples (not concatenated windows). Each example is:
@@ -11,10 +11,12 @@ so it produces one clean prompt sentence and emits EOS when done.
 
 Loss is computed on all tokens (including EOS) — no masking needed.
 
+Defaults: batch_size=12, grad_accum=3 (effective=36), Muon LR=3e-6, AdamW LR=6e-7.
+
 Usage:
     python scripts/train_sft.py
     python scripts/train_sft.py --base-model autocomplete_model/best_model.pth
-    python scripts/train_sft.py --epochs 10 --muon-lr 1e-5
+    python scripts/train_sft.py --epochs 10 --muon-lr 1e-6
 """
 
 import argparse
@@ -47,18 +49,18 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # --- Default Hyperparameters ---
-EPOCHS = 20
-BATCH_SIZE = 16
+EPOCHS = 40
+BATCH_SIZE = 12
 CONTEXT_SIZE = 512
-GRADIENT_ACCUMULATION_STEPS = 2
-MUON_LR = 5e-6
-ADAMW_LR = 1e-6
+GRADIENT_ACCUMULATION_STEPS = 3
+MUON_LR = 3e-5
+ADAMW_LR = 6e-6
 MOMENTUM = 0.95
 NS_STEPS = 5
 WEIGHT_DECAY = 0.05
-WARMUP_RATIO = 0.15
+WARMUP_RATIO = 0.10
 LABEL_SMOOTHING = 0.05
-EARLY_STOP_PATIENCE = 5
+EARLY_STOP_PATIENCE = 8
 GRAD_CLIP = 1.0
 MAX_BATCHES_PER_EPOCH = 1000
 EVAL_BATCHES = 100
