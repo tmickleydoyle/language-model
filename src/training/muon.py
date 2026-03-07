@@ -40,7 +40,7 @@ def newtonschulz5(G: torch.Tensor, steps: int = 5, eps: float = 1e-7) -> torch.T
 
     # Work in bfloat16 for efficiency (if available, else float32)
     original_dtype = G.dtype
-    if G.device.type == 'cuda' and torch.cuda.is_bf16_supported():
+    if G.device.type == "cuda" and torch.cuda.is_bf16_supported():
         X = G.to(torch.bfloat16)
     else:
         X = G.to(torch.float32)
@@ -225,13 +225,13 @@ class Muon(Optimizer):
             # Initialize state if needed
             if p not in self.adamw_state:
                 self.adamw_state[p] = {
-                    'exp_avg': torch.zeros_like(p),
-                    'exp_avg_sq': torch.zeros_like(p),
+                    "exp_avg": torch.zeros_like(p),
+                    "exp_avg_sq": torch.zeros_like(p),
                 }
 
             state = self.adamw_state[p]
-            exp_avg = state['exp_avg']
-            exp_avg_sq = state['exp_avg_sq']
+            exp_avg = state["exp_avg"]
+            exp_avg_sq = state["exp_avg_sq"]
 
             # Decoupled weight decay
             p.mul_(1 - self.adamw_lr * self.weight_decay)
@@ -243,15 +243,51 @@ class Muon(Optimizer):
             exp_avg_sq.mul_(beta2).addcmul_(grad, grad, value=1 - beta2)
 
             # Bias correction
-            bias_correction1 = 1 - beta1 ** self.adamw_step
-            bias_correction2 = 1 - beta2 ** self.adamw_step
+            bias_correction1 = 1 - beta1**self.adamw_step
+            bias_correction2 = 1 - beta2**self.adamw_step
 
             # Compute step
             step_size = self.adamw_lr / bias_correction1
-            denom = (exp_avg_sq.sqrt() / (bias_correction2 ** 0.5)).add_(self.adamw_eps)
+            denom = (exp_avg_sq.sqrt() / (bias_correction2**0.5)).add_(self.adamw_eps)
 
             # Update parameters
             p.addcdiv_(exp_avg, denom, value=-step_size)
+
+    def state_dict(self) -> Dict[str, Any]:
+        """Serialize optimizer state keyed by parameter index."""
+        muon_buffers = {}
+        for i, p in enumerate(self.muon_params):
+            if p in self.muon_state:
+                muon_buffers[i] = self.muon_state[p].clone().cpu()
+
+        adamw_buffers = {}
+        for i, p in enumerate(self.adamw_params):
+            if p in self.adamw_state:
+                adamw_buffers[i] = {
+                    "exp_avg": self.adamw_state[p]["exp_avg"].clone().cpu(),
+                    "exp_avg_sq": self.adamw_state[p]["exp_avg_sq"].clone().cpu(),
+                }
+
+        return {
+            "muon_buffers": muon_buffers,
+            "adamw_buffers": adamw_buffers,
+            "adamw_step": self.adamw_step,
+        }
+
+    def load_state_dict(self, state: Dict[str, Any]) -> None:
+        """Restore optimizer state from a serialized state dict."""
+        self.adamw_step = state["adamw_step"]
+
+        for i, buf in state["muon_buffers"].items():
+            p = self.muon_params[i]
+            self.muon_state[p] = buf.to(p.device)
+
+        for i, bufs in state["adamw_buffers"].items():
+            p = self.adamw_params[i]
+            self.adamw_state[p] = {
+                "exp_avg": bufs["exp_avg"].to(p.device),
+                "exp_avg_sq": bufs["exp_avg_sq"].to(p.device),
+            }
 
     def zero_grad(self, set_to_none: bool = True) -> None:
         """Clear gradients of all parameters.
@@ -308,10 +344,12 @@ def create_muon_optimizer(
 
         # Determine if this is a Muon param (2D hidden layer weight)
         is_2d = param.ndim == 2
-        is_embedding = 'embed' in name.lower() or 'wte' in name.lower() or 'wpe' in name.lower()
-        is_output = 'lm_head' in name.lower() or 'output' in name.lower()
-        is_norm = 'norm' in name.lower() or 'ln' in name.lower()
-        is_bias = 'bias' in name.lower() or name.endswith('.bias')
+        is_embedding = (
+            "embed" in name.lower() or "wte" in name.lower() or "wpe" in name.lower()
+        )
+        is_output = "lm_head" in name.lower() or "output" in name.lower()
+        is_norm = "norm" in name.lower() or "ln" in name.lower()
+        is_bias = "bias" in name.lower() or name.endswith(".bias")
 
         if is_2d and not is_embedding and not is_output and not is_norm and not is_bias:
             muon_params.append(param)

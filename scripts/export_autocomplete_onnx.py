@@ -34,7 +34,11 @@ PROJECT_ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.config import Config  # noqa: E402
-from src.model.gpt import ModernGPTLanguageModel, RotaryPositionalEmbedding  # noqa: E402
+from src.model.gpt import (  # noqa: E402
+    GatedDeltaNetAttention,
+    ModernGPTLanguageModel,
+    RotaryPositionalEmbedding,
+)
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
@@ -130,6 +134,14 @@ def patch_rope_for_onnx(model: nn.Module) -> nn.Module:
     return model
 
 
+def patch_deltanet_for_onnx(model: nn.Module) -> nn.Module:
+    """Enable ONNX-compatible parallel forward in all DeltaNet layers."""
+    for module in model.modules():
+        if isinstance(module, GatedDeltaNetAttention):
+            module._onnx_mode = True
+    return model
+
+
 class AutocompleteONNXWrapper(nn.Module):
     """Wraps the model to return only logits (no loss) for ONNX export."""
 
@@ -189,6 +201,10 @@ def export_to_onnx(
     # Patch RoPE for ONNX compatibility
     logger.info("Patching RoPE modules for ONNX compatibility...")
     model = patch_rope_for_onnx(model)
+
+    # Patch DeltaNet for ONNX compatibility (parallel formulation)
+    logger.info("Patching DeltaNet modules for ONNX compatibility...")
+    model = patch_deltanet_for_onnx(model)
 
     model.eval()
     model.to("cpu")
@@ -348,7 +364,7 @@ def main() -> None:
     parser.add_argument(
         "--max-length",
         type=int,
-        default=512,
+        default=2048,
         help="Maximum sequence length",
     )
     parser.add_argument(

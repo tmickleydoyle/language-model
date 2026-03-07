@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""Train a ~54M param causal LM for autocomplete on agentic coding prompts.
+"""Train a ~52M param causal LM for autocomplete on agentic coding prompts.
 
-Uses the pre-tokenized autocomplete data to train a ModernGPTLanguageModel
-(512d, 8h, 12L) for next-token prediction. Sized via Chinchilla scaling
-for ~305M unique tokens. Designed for browser deployment via ONNX.
+Uses the pre-tokenized autocomplete data to train a hybrid DeltaNet+GQA model
+(512d, 8h, 12L, 2048 context) for next-token prediction. Qwen3.5-style
+architecture with 3:1 DeltaNet:GQA ratio and SwiGLU FFN.
+Designed for browser deployment via ONNX.
 
 Hyperparameters:
   - Muon LR: 8e-5, AdamW LR: 1e-5
-  - Batch size: 16, gradient accumulation: 4 (effective 64)
+  - Batch size: 8, gradient accumulation: 8 (effective 64)
   - Warmup: 10%, cosine decay
   - Epochs: 15 with early stopping (patience=5)
   - Label smoothing: 0.05
   - Max batches per epoch: 5000
 """
 
+import argparse
 import json
 import logging
 import math
@@ -44,9 +46,9 @@ logger = logging.getLogger(__name__)
 
 # --- Hyperparameters ---
 EPOCHS = 15
-BATCH_SIZE = 16
-BLOCK_SIZE = 512
-GRADIENT_ACCUMULATION_STEPS = 4
+BATCH_SIZE = 8
+BLOCK_SIZE = 2048
+GRADIENT_ACCUMULATION_STEPS = 8
 MUON_LR = 8e-5
 ADAMW_LR = 1e-5
 MOMENTUM = 0.95
@@ -184,7 +186,20 @@ def detect_device() -> str:
     return "cpu"
 
 
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Train autocomplete model")
+    parser.add_argument(
+        "--resume",
+        type=str,
+        default=None,
+        help="Path to checkpoint to resume from (default: auto-detect latest_checkpoint.pth)",
+    )
+    return parser.parse_args()
+
+
 def main() -> None:
+    args = parse_args()
+
     logger.info("=" * 60)
     logger.info("Autocomplete Model Training")
     logger.info("=" * 60)
@@ -253,6 +268,29 @@ def main() -> None:
     total_steps = EPOCHS * num_batches_per_epoch // GRADIENT_ACCUMULATION_STEPS
     warmup_steps = int(total_steps * WARMUP_RATIO)
     global_step = 0
+    start_epoch = 0
+    best_val_loss = float("inf")
+    epochs_without_improvement = 0
+
+    # Resume from checkpoint
+    resume_path = args.resume
+    if resume_path is None and (OUTPUT_DIR / "latest_checkpoint.pth").exists():
+        resume_path = str(OUTPUT_DIR / "latest_checkpoint.pth")
+
+    if resume_path is not None:
+        logger.info(f"Resuming from checkpoint: {resume_path}")
+        checkpoint = torch.load(resume_path, weights_only=False, map_location=device)
+        model.load_state_dict(checkpoint["model_state_dict"])
+        if "optimizer_state_dict" in checkpoint:
+            optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+        start_epoch = checkpoint.get("epoch", 0) + 1
+        global_step = checkpoint.get("global_step", 0)
+        best_val_loss = checkpoint.get("best_val_loss", float("inf"))
+        epochs_without_improvement = checkpoint.get("epochs_without_improvement", 0)
+        logger.info(
+            f"  Resumed at epoch {start_epoch}, step {global_step}, "
+            f"best_val_loss={best_val_loss:.4f}"
+        )
 
     logger.info("Training Configuration:")
     logger.info(f"  Epochs: {EPOCHS}")
@@ -267,11 +305,9 @@ def main() -> None:
     logger.info(f"  Label smoothing: {LABEL_SMOOTHING}")
     logger.info(f"  Gradient clipping: {GRAD_CLIP}")
 
-    best_val_loss = float("inf")
-    epochs_without_improvement = 0
     train_start_time = time.time()
 
-    for epoch in range(EPOCHS):
+    for epoch in range(start_epoch, EPOCHS):
         epoch_start = time.time()
         model.train()
 
@@ -347,7 +383,11 @@ def main() -> None:
             torch.save(
                 {
                     "model_state_dict": model.state_dict(),
+                    "optimizer_state_dict": optimizer.state_dict(),
                     "epoch": epoch,
+                    "global_step": global_step,
+                    "best_val_loss": best_val_loss,
+                    "epochs_without_improvement": epochs_without_improvement,
                     "val_loss": val_loss,
                     "val_ppl": val_ppl,
                     "config": config.to_dict(),
@@ -369,7 +409,11 @@ def main() -> None:
             torch.save(
                 {
                     "model_state_dict": model.state_dict(),
+                    "optimizer_state_dict": optimizer.state_dict(),
                     "epoch": epoch,
+                    "global_step": global_step,
+                    "best_val_loss": best_val_loss,
+                    "epochs_without_improvement": epochs_without_improvement,
                     "val_loss": val_loss,
                     "val_ppl": val_ppl,
                     "config": config.to_dict(),
@@ -377,6 +421,23 @@ def main() -> None:
                 },
                 OUTPUT_DIR / f"checkpoint_epoch_{epoch + 1}.pth",
             )
+
+        # Always save latest checkpoint for resume
+        torch.save(
+            {
+                "model_state_dict": model.state_dict(),
+                "optimizer_state_dict": optimizer.state_dict(),
+                "epoch": epoch,
+                "global_step": global_step,
+                "best_val_loss": best_val_loss,
+                "epochs_without_improvement": epochs_without_improvement,
+                "val_loss": val_loss,
+                "val_ppl": val_ppl,
+                "config": config.to_dict(),
+                "vocab_size": vocab_size,
+            },
+            OUTPUT_DIR / "latest_checkpoint.pth",
+        )
 
     # Training complete
     total_time = time.time() - train_start_time

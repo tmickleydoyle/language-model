@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Download and prepare quality-filtered coding prompts for autocomplete training.
 
-Uses code quality metadata from OpenCodeInstruct to select only high-quality,
-specific prompts. Supplements with curated datasets (MBPP, HumanEval,
-CodeSearchNet) for diversity.
+Sources:
+1. Modotte/CodeX-7M-Non-Thinking — 7.36M coding prompts (input column only)
+2. nvidia/OpenCodeInstruct — quality-filtered instructions
+3. Supplemental curated datasets (MBPP, HumanEval, CodeSearchNet, etc.)
 
 Quality filters applied to OpenCodeInstruct:
 - tests_execution_status contains "pass"
@@ -13,7 +14,7 @@ Quality filters applied to OpenCodeInstruct:
 - ASCII ratio >= 0.85
 - MD5 deduplication
 
-Expected output: ~800K-1.2M high-quality prompts (down from 2.5M unfiltered).
+Expected output: ~6-7M high-quality prompts after filtering and deduplication.
 
 Outputs deduplicated, cleaned text to data/autocomplete/train.jsonl and val.jsonl (90/10).
 """
@@ -222,6 +223,32 @@ def load_opencode_instruct() -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+def load_codex_7m() -> list[str]:
+    """Load Modotte/CodeX-7M-Non-Thinking input column (coding prompts)."""
+    logger.info("Loading Modotte/CodeX-7M-Non-Thinking (input column, streaming)...")
+    try:
+        ds = load_dataset(
+            "Modotte/CodeX-7M-Non-Thinking", split="train", streaming=True
+        )
+    except Exception as e:
+        logger.warning(f"Failed to load CodeX-7M-Non-Thinking: {e}")
+        return []
+
+    texts = []
+    for i, row in enumerate(ds):
+        value = row.get("input", "")
+        if isinstance(value, str) and len(value.strip()) > MIN_LENGTH:
+            texts.append(value.strip())
+
+        if (i + 1) % 1_000_000 == 0:
+            logger.info(
+                f"  Processed {i + 1:,} rows, accepted {len(texts):,} so far..."
+            )
+
+    logger.info(f"  Extracted {len(texts):,} texts from CodeX-7M-Non-Thinking")
+    return texts
+
+
 def load_ethanker_agentic() -> list[str]:
     """Load ethanker/agentic_coding_dataset instructions."""
     logger.info("Loading ethanker/agentic_coding_dataset...")
@@ -300,6 +327,31 @@ def load_code_search_net() -> list[str]:
     return texts
 
 
+def load_difficulty_seed_code() -> list[str]:
+    """Load problem statements from base_get_difficulty_seed_code.
+
+    Extracts the ``problem`` column (all difficulty levels) and truncates to
+    MAX_CHAR_LENGTH so it fits the existing model's constraints.
+    """
+    logger.info("Loading mlfoundations-dev/base_get_difficulty_seed_code...")
+    try:
+        ds = load_dataset(
+            "mlfoundations-dev/base_get_difficulty_seed_code", split="train"
+        )
+    except Exception as e:
+        logger.warning(f"Failed to load base_get_difficulty_seed_code: {e}")
+        return []
+
+    texts = []
+    for row in ds:
+        value = row.get("problem", "")
+        if isinstance(value, str) and len(value.strip()) > MIN_LENGTH:
+            texts.append(value.strip()[:MAX_CHAR_LENGTH])
+
+    logger.info(f"  Extracted {len(texts):,} texts from base_get_difficulty_seed_code")
+    return texts
+
+
 # ---------------------------------------------------------------------------
 # Main pipeline
 # ---------------------------------------------------------------------------
@@ -331,7 +383,10 @@ def main(dry_run: bool = False) -> None:
     # Collect texts from all sources
     all_texts: list[str] = []
 
-    # Primary: quality-filtered OpenCodeInstruct
+    # Primary: CodeX-7M coding prompts (largest source)
+    all_texts.extend(load_codex_7m())
+
+    # Secondary: quality-filtered OpenCodeInstruct
     all_texts.extend(load_opencode_instruct())
 
     # Supplemental curated datasets
@@ -339,6 +394,7 @@ def main(dry_run: bool = False) -> None:
     all_texts.extend(load_mbpp())
     all_texts.extend(load_humaneval())
     all_texts.extend(load_code_search_net())
+    all_texts.extend(load_difficulty_seed_code())
 
     logger.info(f"Total raw texts: {len(all_texts):,}")
 

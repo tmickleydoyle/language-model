@@ -122,8 +122,10 @@ class Config:
     dropout: float = 0.1
 
     # Modern architecture components
-    attention_type: str = "gqa"  # Options: 'gqa', 'mla', 'swa'
+    attention_type: str = "gqa"  # Options: 'gqa', 'mla', 'swa', 'hybrid'
     position_encoding_type: str = "rope"  # Options: 'rope', 'cope'
+    ffn_type: str = "xswiglu"  # Options: 'xswiglu', 'swiglu'
+    deltanet_ratio: int = 3  # DeltaNet:GQA ratio for hybrid attention
     use_moe: bool = False
 
     # Advanced attention settings
@@ -287,6 +289,16 @@ class Config:
 
         if self.n_embd % self.n_head != 0:
             raise ValueError("n_embd must be divisible by n_head")
+
+        # Validate ffn_type
+        if self.ffn_type not in {"xswiglu", "swiglu"}:
+            raise ValueError(
+                f"ffn_type must be 'xswiglu' or 'swiglu', got '{self.ffn_type}'"
+            )
+
+        # Validate deltanet_ratio
+        if self.deltanet_ratio < 1:
+            raise ValueError(f"deltanet_ratio must be >= 1, got {self.deltanet_ratio}")
 
         # Validate log level
         if not hasattr(logging, self.log_level.upper()):
@@ -546,17 +558,19 @@ class Config:
         cls,
         device: Optional[str] = None,
     ) -> "Config":
-        """Create a large autocomplete model configuration (~54M parameters).
+        """Create a large autocomplete model configuration (~52M parameters).
 
-        Scaled-up version of autocomplete_preset for higher-quality completions.
-        Uses 512-dim embeddings, 8 GQA heads, 12 layers with xSwiGLU FFN.
-        Sized via Chinchilla scaling for ~305M unique tokens (15 epochs).
+        Qwen3.5-style hybrid architecture with DeltaNet+GQA attention (3:1 ratio),
+        standard SwiGLU FFN, 24K vocabulary, and 2048-token context.
+
+        Layer layout (12 layers): [D, D, D, GQA, D, D, D, GQA, D, D, D, GQA]
+        where D=GatedDeltaNet (9 layers) and GQA=GroupedQueryAttention (3 layers).
 
         Parameter breakdown:
-          - xSwiGLU hidden_dim=1365, 4 projections x 512x1365 per block
-          - ~3.7M/block x 12 blocks = ~45.6M
-          - Embedding 16K x 512 = ~8.2M
-          - Total: ~53.8M parameters
+          - 9 DeltaNet blocks x ~3.41M = ~30.7M
+          - 3 GQA blocks x ~3.02M = ~9.1M
+          - Embedding 24K x 512 = ~12.3M
+          - Total: ~52M parameters
 
         Args:
             device: Device override (auto-detected if None)
@@ -565,21 +579,23 @@ class Config:
             Config object with large autocomplete model settings
         """
         return cls(
-            # Architecture (~54M params with xSwiGLU)
+            # Architecture (~52M params with hybrid DeltaNet+GQA, SwiGLU)
             n_embd=512,
             n_head=8,
             n_layer=12,
-            block_size=512,
+            block_size=2048,
             dropout=0.12,
-            # Modern features
-            attention_type="gqa",
+            # Hybrid attention: 3:1 DeltaNet:GQA ratio
+            attention_type="hybrid",
             position_encoding_type="rope",
+            ffn_type="swiglu",
+            deltanet_ratio=3,
             use_moe=False,
             n_kv_head=2,
             # Vocabulary
-            vocab_size=16000,
+            vocab_size=24000,
             # Training — larger model + more data = lower LR, fewer epochs
-            batch_size=16,
+            batch_size=8,
             max_epochs=15,
             learning_rate=1e-5,
             weight_decay=0.01,
@@ -588,7 +604,7 @@ class Config:
             eval_interval=5,
             eval_iters=50,
             save_interval=5,
-            max_batches_per_epoch=5000,
+            max_batches_per_epoch=15000,
             grad_clip=1.0,
             # Generation
             default_max_tokens=15,
@@ -626,15 +642,17 @@ class Config:
             n_embd=512,
             n_head=8,
             n_layer=12,
-            block_size=512,
+            block_size=2048,
             dropout=0.15,
             # Modern features — match base model
-            attention_type="gqa",
+            attention_type="hybrid",
             position_encoding_type="rope",
+            ffn_type="swiglu",
+            deltanet_ratio=3,
             use_moe=False,
             n_kv_head=2,
             # Vocabulary — must match base model tokenizer
-            vocab_size=16000,
+            vocab_size=24000,
             # Training — lower LR, stronger regularization for fine-tuning
             batch_size=8,
             max_epochs=20,

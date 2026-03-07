@@ -52,7 +52,7 @@ TEST_PROMPTS = [
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train autocomplete BPE tokenizer")
-    parser.add_argument("--vocab-size", type=int, default=16000)
+    parser.add_argument("--vocab-size", type=int, default=24000)
     parser.add_argument("--min-frequency", type=int, default=2)
     args = parser.parse_args()
 
