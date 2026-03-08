@@ -37,12 +37,15 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(levelname)s - %(message)s",
 )
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("huggingface_hub").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
 OUTPUT_DIR = PROJECT_ROOT / "data" / "autocomplete"
+CACHE_DIR = OUTPUT_DIR / "cache"
 VAL_RATIO = 0.10
 RANDOM_SEED = 42
 
@@ -106,6 +109,36 @@ def deduplicate(texts: list[str]) -> list[str]:
             seen.add(h)
             unique.append(text)
     return unique
+
+
+# ---------------------------------------------------------------------------
+# Per-dataset caching
+# ---------------------------------------------------------------------------
+
+
+def load_or_cache(name: str, loader_fn) -> list[str]:
+    """Load dataset from cache if available, otherwise download and cache."""
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    cache_path = CACHE_DIR / f"{name}.jsonl"
+
+    if cache_path.exists() and cache_path.stat().st_size > 0:
+        logger.info(f"Loading {name} from cache: {cache_path}")
+        texts = []
+        with open(cache_path, "r", encoding="utf-8") as f:
+            for line in f:
+                texts.append(json.loads(line)["text"])
+        logger.info(f"  Loaded {len(texts):,} texts from cache")
+        return texts
+
+    texts = loader_fn()
+
+    if texts:
+        with open(cache_path, "w", encoding="utf-8") as f:
+            for t in texts:
+                f.write(json.dumps({"text": t}) + "\n")
+        logger.info(f"  Cached {len(texts):,} texts to {cache_path}")
+
+    return texts
 
 
 # ---------------------------------------------------------------------------
@@ -384,17 +417,17 @@ def main(dry_run: bool = False) -> None:
     all_texts: list[str] = []
 
     # Primary: CodeX-7M coding prompts (largest source)
-    all_texts.extend(load_codex_7m())
+    all_texts.extend(load_or_cache("codex_7m", load_codex_7m))
 
     # Secondary: quality-filtered OpenCodeInstruct
-    all_texts.extend(load_opencode_instruct())
+    all_texts.extend(load_or_cache("opencode_instruct", load_opencode_instruct))
 
     # Supplemental curated datasets
-    all_texts.extend(load_ethanker_agentic())
-    all_texts.extend(load_mbpp())
-    all_texts.extend(load_humaneval())
-    all_texts.extend(load_code_search_net())
-    all_texts.extend(load_difficulty_seed_code())
+    all_texts.extend(load_or_cache("agentic_coding", load_ethanker_agentic))
+    all_texts.extend(load_or_cache("mbpp", load_mbpp))
+    all_texts.extend(load_or_cache("humaneval", load_humaneval))
+    all_texts.extend(load_or_cache("code_search_net", load_code_search_net))
+    all_texts.extend(load_or_cache("difficulty_seed_code", load_difficulty_seed_code))
 
     logger.info(f"Total raw texts: {len(all_texts):,}")
 

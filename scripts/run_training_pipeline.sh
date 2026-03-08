@@ -23,7 +23,7 @@ echo "============================================================"
 # If PIPELINE_BASE_DIR is set, symlink data/model dirs to Drive
 if [ -n "${PIPELINE_BASE_DIR:-}" ]; then
     echo "Using external base dir: $PIPELINE_BASE_DIR"
-    mkdir -p "$PIPELINE_BASE_DIR/data/autocomplete"
+    mkdir -p "$PIPELINE_BASE_DIR/data/autocomplete/cache"
     mkdir -p "$PIPELINE_BASE_DIR/data/tokenized_autocomplete"
     mkdir -p "$PIPELINE_BASE_DIR/models/tokenizer_autocomplete"
     mkdir -p "$PIPELINE_BASE_DIR/autocomplete_model"
@@ -51,7 +51,7 @@ fi
 
 # Step 1: Download data
 echo ""
-if [ -d "$PROJECT_ROOT/data/autocomplete" ] && [ "$(ls -A "$PROJECT_ROOT/data/autocomplete" 2>/dev/null)" ]; then
+if [ -f "$PROJECT_ROOT/data/autocomplete/train.jsonl" ] && [ -f "$PROJECT_ROOT/data/autocomplete/val.jsonl" ]; then
     echo "[1/4] SKIP: Data already exists in data/autocomplete/"
 else
     echo "[1/4] Downloading and preparing data..."
