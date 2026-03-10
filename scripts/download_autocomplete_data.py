@@ -1,20 +1,11 @@
 #!/usr/bin/env python3
-"""Download and prepare quality-filtered coding prompts for autocomplete training.
+"""Download and prepare coding prompts for autocomplete training.
 
 Sources:
-1. Modotte/CodeX-7M-Non-Thinking — 7.36M coding prompts (input column only)
-2. nvidia/OpenCodeInstruct — quality-filtered instructions
-3. Supplemental curated datasets (MBPP, HumanEval, CodeSearchNet, etc.)
+1. Modotte/CodeX-7M-Non-Thinking — coding prompts (capped at 1.5M, streamed)
+2. Supplemental curated datasets (MBPP, HumanEval, CodeSearchNet, etc.)
 
-Quality filters applied to OpenCodeInstruct:
-- tests_execution_status contains "pass"
-- average_test_score in top percentile (configurable cutoff)
-- Instruction length 30-1200 chars
-- Code (output) length 50-3000 chars
-- ASCII ratio >= 0.85
-- MD5 deduplication
-
-Expected output: ~6-7M high-quality prompts after filtering and deduplication.
+Target: ~2M prompts after filtering and deduplication.
 
 Outputs deduplicated, cleaned text to data/autocomplete/train.jsonl and val.jsonl (90/10).
 """
@@ -48,18 +39,13 @@ OUTPUT_DIR = PROJECT_ROOT / "data" / "autocomplete"
 CACHE_DIR = OUTPUT_DIR / "cache"
 VAL_RATIO = 0.10
 RANDOM_SEED = 42
+MAX_PROMPTS = 2_000_000
+CODEX_7M_LIMIT = 1_500_000
 
 # Text validation thresholds
 MIN_LENGTH = 10
 MAX_CHAR_LENGTH = 1500
 MIN_ASCII_RATIO = 0.85
-
-# Quality filter thresholds for OpenCodeInstruct
-MIN_INSTRUCTION_LENGTH = 30
-MAX_INSTRUCTION_LENGTH = 1200
-MIN_CODE_LENGTH = 50
-MAX_CODE_LENGTH = 3000
-TEST_SCORE_PERCENTILE = 0.50  # Keep top 50% (scores above 50th percentile)
 
 # Patterns to strip from text
 CLEANING_PATTERNS = [
@@ -142,123 +128,15 @@ def load_or_cache(name: str, loader_fn) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# OpenCodeInstruct — quality-filtered loading
-# ---------------------------------------------------------------------------
-
-
-def compute_score_cutoff(ds, percentile: float) -> float:
-    """Sample the dataset to determine the test-score cutoff for the given percentile."""
-    sample_size = min(100_000, len(ds))
-    indices = random.sample(range(len(ds)), sample_size)
-    scores = []
-    for idx in indices:
-        row = ds[idx]
-        score = row.get("average_test_score")
-        if score is not None:
-            try:
-                scores.append(float(score))
-            except (ValueError, TypeError):
-                continue
-
-    if not scores:
-        logger.warning("No valid test scores found; using cutoff 0.0")
-        return 0.0
-
-    scores.sort()
-    cutoff_idx = int(len(scores) * percentile)
-    cutoff = scores[min(cutoff_idx, len(scores) - 1)]
-
-    logger.info(
-        f"Score distribution (n={len(scores):,}): "
-        f"min={scores[0]:.3f}, median={scores[len(scores) // 2]:.3f}, "
-        f"max={scores[-1]:.3f}, p{int(percentile * 100)} cutoff={cutoff:.3f}"
-    )
-    return cutoff
-
-
-def load_opencode_instruct() -> list[str]:
-    """Load OpenCodeInstruct with quality filters on metadata fields."""
-    logger.info("Loading nvidia/OpenCodeInstruct with quality filtering...")
-    try:
-        ds = load_dataset("nvidia/OpenCodeInstruct", split="train")
-    except Exception as e:
-        logger.warning(f"Failed to load OpenCodeInstruct: {e}")
-        return []
-
-    logger.info(f"  Raw dataset size: {len(ds):,}")
-
-    # Determine test-score cutoff from distribution
-    score_cutoff = compute_score_cutoff(ds, TEST_SCORE_PERCENTILE)
-
-    accepted: list[str] = []
-    skipped_status = 0
-    skipped_score = 0
-    skipped_instr_len = 0
-    skipped_code_len = 0
-
-    for i, row in enumerate(ds):
-        # 1. Test execution status must contain "pass"
-        status = row.get("tests_execution_status", "")
-        if not isinstance(status, str) or "pass" not in status.lower():
-            skipped_status += 1
-            continue
-
-        # 2. Average test score above cutoff
-        score = row.get("average_test_score")
-        try:
-            score_val = float(score) if score is not None else 0.0
-        except (ValueError, TypeError):
-            score_val = 0.0
-        if score_val < score_cutoff:
-            skipped_score += 1
-            continue
-
-        # 3. Instruction length in range
-        instruction = row.get("input", "")
-        if not isinstance(instruction, str):
-            continue
-        instruction = instruction.strip()
-        if len(instruction) < MIN_INSTRUCTION_LENGTH:
-            skipped_instr_len += 1
-            continue
-        if len(instruction) > MAX_INSTRUCTION_LENGTH:
-            skipped_instr_len += 1
-            continue
-
-        # 4. Code (output) length in range
-        code = row.get("output", "")
-        if not isinstance(code, str):
-            code = ""
-        if len(code) < MIN_CODE_LENGTH or len(code) > MAX_CODE_LENGTH:
-            skipped_code_len += 1
-            continue
-
-        accepted.append(instruction)
-
-        if (i + 1) % 500_000 == 0:
-            logger.info(
-                f"  Processed {i + 1:,} rows, accepted {len(accepted):,} so far..."
-            )
-
-    logger.info(
-        f"  OpenCodeInstruct filtering results:\n"
-        f"    Accepted: {len(accepted):,}\n"
-        f"    Skipped (test status): {skipped_status:,}\n"
-        f"    Skipped (test score < {score_cutoff:.3f}): {skipped_score:,}\n"
-        f"    Skipped (instruction length): {skipped_instr_len:,}\n"
-        f"    Skipped (code length): {skipped_code_len:,}"
-    )
-    return accepted
-
-
-# ---------------------------------------------------------------------------
-# Supplemental curated datasets
+# Dataset loaders
 # ---------------------------------------------------------------------------
 
 
 def load_codex_7m() -> list[str]:
-    """Load Modotte/CodeX-7M-Non-Thinking input column (coding prompts)."""
-    logger.info("Loading Modotte/CodeX-7M-Non-Thinking (input column, streaming)...")
+    """Load Modotte/CodeX-7M-Non-Thinking input column (capped at CODEX_7M_LIMIT)."""
+    logger.info(
+        f"Loading Modotte/CodeX-7M-Non-Thinking (streaming, limit={CODEX_7M_LIMIT:,})..."
+    )
     try:
         ds = load_dataset(
             "Modotte/CodeX-7M-Non-Thinking", split="train", streaming=True
@@ -273,7 +151,11 @@ def load_codex_7m() -> list[str]:
         if isinstance(value, str) and len(value.strip()) > MIN_LENGTH:
             texts.append(value.strip())
 
-        if (i + 1) % 1_000_000 == 0:
+        if len(texts) >= CODEX_7M_LIMIT:
+            logger.info(f"  Reached {CODEX_7M_LIMIT:,} limit, stopping early")
+            break
+
+        if (i + 1) % 500_000 == 0:
             logger.info(
                 f"  Processed {i + 1:,} rows, accepted {len(texts):,} so far..."
             )
@@ -416,11 +298,8 @@ def main(dry_run: bool = False) -> None:
     # Collect texts from all sources
     all_texts: list[str] = []
 
-    # Primary: CodeX-7M coding prompts (largest source)
+    # Primary: CodeX-7M coding prompts (largest source, capped)
     all_texts.extend(load_or_cache("codex_7m", load_codex_7m))
-
-    # Secondary: quality-filtered OpenCodeInstruct
-    all_texts.extend(load_or_cache("opencode_instruct", load_opencode_instruct))
 
     # Supplemental curated datasets
     all_texts.extend(load_or_cache("agentic_coding", load_ethanker_agentic))
@@ -442,6 +321,11 @@ def main(dry_run: bool = False) -> None:
     all_texts = deduplicate(all_texts)
     logger.info(f"After deduplication: {len(all_texts):,}")
 
+    # Cap total prompts
+    if len(all_texts) > MAX_PROMPTS:
+        all_texts = all_texts[:MAX_PROMPTS]
+        logger.info(f"Capped to {MAX_PROMPTS:,} prompts")
+
     # Length distribution summary
     log_dataset_summary(all_texts, "Final dataset")
 
@@ -455,9 +339,6 @@ def main(dry_run: bool = False) -> None:
     if dry_run:
         logger.info("=" * 60)
         logger.info("DRY RUN complete — no files written.")
-        logger.info(
-            f"To tune: adjust TEST_SCORE_PERCENTILE (currently {TEST_SCORE_PERCENTILE})"
-        )
         logger.info("=" * 60)
         return
 
