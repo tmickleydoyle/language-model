@@ -15,6 +15,12 @@ from src.config import Config
 from src.config import setup_logging
 
 
+@pytest.fixture(autouse=True)
+def seed_rng() -> None:
+    """Seed every test: Config no longer reseeds the global RNG as a side effect."""
+    torch.manual_seed(1337)
+
+
 @pytest.fixture
 def temp_dir() -> Generator[Path, None, None]:
     """Create a temporary directory for tests."""

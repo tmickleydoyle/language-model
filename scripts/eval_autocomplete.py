@@ -10,12 +10,14 @@ import math
 import sys
 from pathlib import Path
 
+import numpy as np
 import torch
 
 PROJECT_ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.config import Config  # noqa: E402
+from src.data.token_dataset import TokenDataset  # noqa: E402
 from src.model.gpt import ModernGPTLanguageModel  # noqa: E402
 from src.tokenizer_hf import HFTokenizer  # noqa: E402
 
@@ -218,7 +220,8 @@ def main() -> None:
     logger.info(f"Loading model from {checkpoint_path}...")
     checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)
 
-    config = Config(**checkpoint["config"])
+    config = Config.from_dict(checkpoint["config"])
+    config.seed_everything()
     config.device = device
 
     model = ModernGPTLanguageModel(config)
@@ -236,10 +239,10 @@ def main() -> None:
     logger.info("Perplexity Evaluation")
     logger.info("-" * 40)
 
-    val_path = DATA_DIR / "val.pt"
-    if val_path.exists():
-        val_data = torch.load(val_path, weights_only=True)
-        val_tokens = val_data["tokens"]
+    if (DATA_DIR / "val.bin").exists():
+        val_tokens = torch.from_numpy(
+            TokenDataset(DATA_DIR, "val", BLOCK_SIZE).tokens.astype(np.int64)
+        )
         ppl = compute_perplexity(model, val_tokens, device)
         logger.info(f"Validation perplexity: {ppl:.2f}")
     else:

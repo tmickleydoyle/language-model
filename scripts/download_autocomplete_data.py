@@ -39,12 +39,18 @@ OUTPUT_DIR = PROJECT_ROOT / "data" / "autocomplete"
 CACHE_DIR = OUTPUT_DIR / "cache"
 VAL_RATIO = 0.10
 RANDOM_SEED = 42
-MAX_PROMPTS = 2_000_000
-CODEX_7M_LIMIT = 1_500_000
+# Raised for the token-packing run: the goal is maximum unique tokens, so the
+# cap is now a safety rail rather than a budget (previously 2M, which was
+# actually binding and threw away real data).
+MAX_PROMPTS = 20_000_000
+CODEX_7M_LIMIT = 7_000_000  # full source; was 1.5M of ~7M rows
 
 # Text validation thresholds
 MIN_LENGTH = 10
-MAX_CHAR_LENGTH = 1500
+# Was 1500, which dropped 2.4% of prompts -- and the longest, most token-dense
+# ones. 4000 chars is ~1000 tokens, still well under the 2046-token cap that
+# pretokenize_autocomplete.py applies.
+MAX_CHAR_LENGTH = 4000
 MIN_ASCII_RATIO = 0.85
 
 # Patterns to strip from text
@@ -69,7 +75,7 @@ def clean_text(text: str) -> str:
 
 
 def is_valid_text(text: str) -> bool:
-    """Filter out invalid or non-English texts."""
+    """Filter out invalid, non-English, or annotation-dominated texts."""
     if len(text) < MIN_LENGTH:
         return False
     if len(text) > MAX_CHAR_LENGTH:
@@ -77,6 +83,14 @@ def is_valid_text(text: str) -> bool:
     ascii_count = sum(1 for c in text if ord(c) < 128)
     if ascii_count / len(text) < MIN_ASCII_RATIO:
         return False
+    # Backstop for docblocks reaching us from any source, not just CodeSearchNet:
+    # if a quarter or more of the lines are @param/@return-style annotations,
+    # this is API documentation rather than a prompt.
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    if len(lines) >= 4:
+        annotated = sum(1 for ln in lines if ANNOTATION_LINE.match(ln))
+        if annotated / len(lines) >= 0.25:
+            return False
     return True
 
 
@@ -223,22 +237,68 @@ def load_humaneval() -> list[str]:
     return texts
 
 
+# Docblock annotation lines: PHPDoc/Javadoc (@param, @return, ...), reST
+# (:param:, :returns:), and Go/JS variants. CodeSearchNet docstrings are API
+# documentation, so they carry these tails; a prompt-autocomplete model trained
+# on them learns to answer "Add unit tests for" with a wall of "@param string
+# $input". Keep the prose description, drop the annotation block.
+ANNOTATION_LINE = re.compile(
+    r"^\s*(?:[@\\](?:param|returns?|throws|exception|var|type|deprecated|since"
+    r"|author|see|link|example|api|access|package|category|license|copyright)"
+    r"\b|:(?:param|returns?|rtype|raises|type)\b)",
+    re.IGNORECASE,
+)
+
+MIN_DOCSTRING_PROSE = 40
+
+
+def strip_annotations(text: str) -> str:
+    """Truncate a docstring at its first annotation line."""
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if ANNOTATION_LINE.match(line):
+            return "\n".join(lines[:i]).strip()
+    return text.strip()
+
+
 def load_code_search_net() -> list[str]:
-    """Load CodeSearchNet function docstrings (Python subset)."""
-    logger.info("Loading code_search_net (python)...")
-    try:
-        ds = load_dataset("code_search_net", "python", split="train")
-    except Exception as e:
-        logger.warning(f"Failed to load CodeSearchNet: {e}")
-        return []
+    """Load CodeSearchNet function docstrings across all six languages.
 
-    texts = []
-    for row in ds:
-        value = row.get("func_documentation_string", "")
-        if isinstance(value, str) and len(value.strip()) > MIN_LENGTH:
-            texts.append(value.strip())
+    Previously python-only. The other five roughly quintuple the yield and widen
+    programming-language coverage, which is the kind of breadth this corpus is
+    otherwise thin on -- but PHP and Java docblocks are annotation-dense, so the
+    prose description is kept and the annotation tail discarded.
+    """
+    languages = ["python", "java", "go", "javascript", "php", "ruby"]
+    texts: list[str] = []
+    dropped_short = 0
 
-    logger.info(f"  Extracted {len(texts):,} texts from CodeSearchNet")
+    for lang in languages:
+        logger.info(f"Loading code_search_net ({lang})...")
+        try:
+            ds = load_dataset("code_search_net", lang, split="train")
+        except Exception as e:
+            logger.warning(f"  Failed to load CodeSearchNet/{lang}: {e}")
+            continue
+
+        before = len(texts)
+        for row in ds:
+            value = row.get("func_documentation_string", "")
+            if not isinstance(value, str):
+                continue
+            prose = strip_annotations(value)
+            # Once the annotations are gone many docstrings are a stub like
+            # "Get the name." -- too short to be a useful training prompt.
+            if len(prose) < MIN_DOCSTRING_PROSE:
+                dropped_short += 1
+                continue
+            texts.append(prose)
+        logger.info(f"  {lang}: {len(texts) - before:,} texts")
+
+    logger.info(
+        f"  Extracted {len(texts):,} texts from CodeSearchNet (all languages); "
+        f"dropped {dropped_short:,} with <{MIN_DOCSTRING_PROSE} chars of prose"
+    )
     return texts
 
 
@@ -298,15 +358,25 @@ def main(dry_run: bool = False) -> None:
     # Collect texts from all sources
     all_texts: list[str] = []
 
+    # Cache keys embed the parameters that change what a loader returns, so
+    # raising a limit or adding a language regenerates that source instead of
+    # silently reusing a stale cache built under the old settings.
+    #
     # Primary: CodeX-7M coding prompts (largest source, capped)
-    all_texts.extend(load_or_cache("codex_7m", load_codex_7m))
+    all_texts.extend(load_or_cache(f"codex_7m_{CODEX_7M_LIMIT}", load_codex_7m))
 
     # Supplemental curated datasets
     all_texts.extend(load_or_cache("agentic_coding", load_ethanker_agentic))
     all_texts.extend(load_or_cache("mbpp", load_mbpp))
     all_texts.extend(load_or_cache("humaneval", load_humaneval))
-    all_texts.extend(load_or_cache("code_search_net", load_code_search_net))
-    all_texts.extend(load_or_cache("difficulty_seed_code", load_difficulty_seed_code))
+    all_texts.extend(
+        load_or_cache("code_search_net_multilang_noannot", load_code_search_net)
+    )
+    all_texts.extend(
+        load_or_cache(
+            f"difficulty_seed_code_{MAX_CHAR_LENGTH}", load_difficulty_seed_code
+        )
+    )
 
     logger.info(f"Total raw texts: {len(all_texts):,}")
 
@@ -321,17 +391,28 @@ def main(dry_run: bool = False) -> None:
     all_texts = deduplicate(all_texts)
     logger.info(f"After deduplication: {len(all_texts):,}")
 
+    # Shuffle BEFORE capping. Sources are appended in fixed order, so slicing an
+    # ordered list drops whole tail sources: a previous run capped 2,227,462 ->
+    # 2,000,000 and silently discarded 227,462 prompts, every one of them from
+    # difficulty_seed_code (the last source appended, and the one with the
+    # longest problem statements). Shuffling first makes the cap a uniform
+    # sample across sources instead.
+    random.shuffle(all_texts)
+
     # Cap total prompts
     if len(all_texts) > MAX_PROMPTS:
+        dropped = len(all_texts) - MAX_PROMPTS
         all_texts = all_texts[:MAX_PROMPTS]
-        logger.info(f"Capped to {MAX_PROMPTS:,} prompts")
+        logger.info(
+            f"Capped to {MAX_PROMPTS:,} prompts "
+            f"({dropped:,} dropped uniformly at random across sources)"
+        )
 
     # Length distribution summary
     log_dataset_summary(all_texts, "Final dataset")
 
     # Show samples regardless of mode
     logger.info("Sample prompts:")
-    random.shuffle(all_texts)
     for i in range(min(10, len(all_texts))):
         preview = all_texts[i][:120].replace("\n", " ")
         logger.info(f"  [{i + 1}] {preview}...")

@@ -17,19 +17,13 @@ from .gpt import (
     ModernGPTLanguageModel,
     GPTLanguageModel,  # Main export - now points to modern implementation
     GroupedQueryAttention,
-    GatedDeltaNetAttention,
-    MultiHeadLatentAttention,
-    SlidingWindowAttention,
-    ContextualPositionalEmbedding,
     MixtureOfExperts,
-    xSwiGLU,
     SwiGLU,
     RMSNorm,
     RotaryPositionalEmbedding,
     ModernTransformerBlock,
     create_model,
     create_modern_model,
-    create_optimal_model,
 )
 
 from .recursive import (
@@ -79,14 +73,9 @@ __all__ = [
     "GPTForRegression",  # Regression
     # Modern attention mechanisms
     "GroupedQueryAttention",
-    "GatedDeltaNetAttention",
-    "MultiHeadLatentAttention",
-    "SlidingWindowAttention",
     # Position encodings
     "RotaryPositionalEmbedding",
-    "ContextualPositionalEmbedding",
     # Feedforward networks
-    "xSwiGLU",  # Modern default
     "SwiGLU",
     "MixtureOfExperts",
     # Recursive reasoning components
@@ -103,7 +92,6 @@ __all__ = [
     # Factory functions
     "create_model",  # Modern by default
     "create_modern_model",
-    "create_optimal_model",  # Best defaults
     "create_classic_model",
     "create_recursive_model",  # Recursive variant
     "create_classification_model",  # Sequence classification

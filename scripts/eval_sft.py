@@ -58,7 +58,8 @@ def load_model(
     """Load a model from checkpoint."""
     checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)
 
-    config = Config(**checkpoint["config"])
+    config = Config.from_dict(checkpoint["config"])
+    config.seed_everything()
     config.device = device
 
     model = ModernGPTLanguageModel(config)

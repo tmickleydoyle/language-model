@@ -71,6 +71,42 @@ def setup_logging(
 logger = logging.getLogger(__name__)
 
 
+# Model shapes from ~2M to ~2T parameters. Head dimension is 32 at the bottom
+# and 128 at the top, key/value heads are a quarter of the query heads, and the
+# feed-forward width stays near 8/3 * n_embd until experts take over.
+SCALE_LADDER: Dict[str, Dict[str, Any]] = {
+    "2M": dict(n_embd=128, n_head=4, n_layer=4, vocab_size=8192, block_size=512),
+    "20M": dict(
+        n_embd=384, n_head=6, n_kv_head=2, n_layer=9, vocab_size=16000, block_size=512
+    ),
+    "200M": dict(n_embd=1024, n_head=16, n_layer=16, vocab_size=32000, block_size=2048),
+    "2B": dict(n_embd=2304, n_head=36, n_layer=32, vocab_size=64000, block_size=4096),
+    "20B": dict(n_embd=5120, n_head=40, n_layer=70, vocab_size=128000, block_size=8192),
+    "200B": dict(
+        n_embd=6144,
+        n_head=48,
+        n_layer=64,
+        vocab_size=128000,
+        block_size=16384,
+        use_moe=True,
+        num_experts=32,
+        top_k_experts=2,
+        ffn_dim=5120,
+    ),
+    "2T": dict(
+        n_embd=8192,
+        n_head=64,
+        n_layer=96,
+        vocab_size=200000,
+        block_size=32768,
+        use_moe=True,
+        num_experts=128,
+        top_k_experts=8,
+        ffn_dim=6528,
+    ),
+}
+
+
 @dataclass
 class Config:
     """Centralized configuration class for all model variants and training settings.
@@ -121,27 +157,21 @@ class Config:
     block_size: int = 2048
     dropout: float = 0.1
 
-    # Modern architecture components
-    attention_type: str = "gqa"  # Options: 'gqa', 'mla', 'swa', 'hybrid'
-    position_encoding_type: str = "rope"  # Options: 'rope', 'cope'
-    ffn_type: str = "xswiglu"  # Options: 'xswiglu', 'swiglu'
-    deltanet_ratio: int = 3  # DeltaNet:GQA ratio for hybrid attention
+    # Key/value heads shared across query heads (n_head // 4 if None)
+    n_kv_head: Optional[int] = None
+
+    # SwiGLU hidden size, per expert when use_moe
+    # (8/3 * n_embd rounded up to a multiple of 64 if None)
+    ffn_dim: Optional[int] = None
+
+    # Mixture of experts (how the largest scale presets reach their size)
     use_moe: bool = False
-
-    # Advanced attention settings
-    n_kv_head: Optional[int] = None  # Auto-calculated if None
-    sliding_window_size: int = 4096
-
-    # MoE settings
     num_experts: int = 8
     top_k_experts: int = 2
-    expert_capacity_factor: float = 1.0
-    expert_hidden_factor: float = 0.5
     load_balancing_loss_weight: float = 0.01
 
-    # Position encoding settings
-    kv_latent_dim: Optional[int] = None  # Auto-calculated for MLA
-    v_head_dim: Optional[int] = None  # Auto-calculated for MLA
+    # Recompute block activations during backward to save memory
+    gradient_checkpointing: bool = False
 
     # Training hyperparameters
     batch_size: int = 64
@@ -167,6 +197,8 @@ class Config:
     # Fine-tuning specific parameters
     grad_clip: float = 1.0
     scheduler_type: str = "cosine"
+    patience: int = 5  # Epochs without improvement before early stopping
+    min_epochs: int = 1  # Never stop early before this many epochs
 
     # Generation parameters
     default_max_tokens: int = 100
@@ -186,51 +218,46 @@ class Config:
     log_file: Optional[str] = None
 
     def __init__(self, **kwargs: Any) -> None:
-        """Initialize Config with backward compatibility."""
-        # Handle backward compatibility for parameter names
-        processed_kwargs = kwargs.copy()
+        """Initialize Config; every keyword must be a declared field."""
+        unknown = sorted(set(kwargs) - set(self.__dataclass_fields__))
+        if unknown:
+            raise TypeError(
+                f"Unknown Config field(s): {unknown}. A config saved before "
+                "architecture version 2 carries fields that no longer exist; "
+                "its checkpoint is incompatible and has to be retrained."
+            )
 
-        # Apply dataclass __init__ with processed kwargs
-        self._dataclass_init(**processed_kwargs)
-
-    def _dataclass_init(self, **kwargs: Any) -> None:
-        """Apply dataclass initialization logic."""
         for field_name, field_obj in self.__dataclass_fields__.items():
-            if field_name in kwargs:
-                setattr(self, field_name, kwargs[field_name])
-            else:
-                # Use default value
-                setattr(self, field_name, field_obj.default)
+            setattr(self, field_name, kwargs.get(field_name, field_obj.default))
 
         # Call post_init manually since we're overriding __init__
         self.__post_init__()
 
+    def __setattr__(self, name: str, value: Any) -> None:
+        """Reject assignments to names that are not fields.
+
+        A misspelled field would otherwise be stored and ignored, and the run
+        would silently train a different model than the one intended.
+        """
+        if name not in self.__dataclass_fields__:
+            raise AttributeError(f"Config has no field '{name}'")
+        super().__setattr__(name, value)
+
     def __post_init__(self) -> None:
         """Initialize derived and device-dependent settings."""
         self._set_device()
-        self._setup_logging()
-        self._set_modern_defaults()
+        self._set_derived_defaults()
         self._validate_config()
-        self._set_random_seed()
 
         logger.info(f"Config initialized with device: {self.device}")
 
-    def _set_modern_defaults(self) -> None:
-        """Set modern architecture defaults."""
-        # Auto-calculate KV heads if not set
+    def _set_derived_defaults(self) -> None:
+        """Fill in fields that default to a function of other fields."""
         if self.n_kv_head is None:
             self.n_kv_head = max(1, self.n_head // 4)
 
-        # Auto-calculate MLA dimensions if not set
-        if self.kv_latent_dim is None:
-            self.kv_latent_dim = max(64, self.n_embd // 8)
-
-        if self.v_head_dim is None:
-            # Protect against division by zero
-            if self.n_head > 0:
-                self.v_head_dim = max(32, (self.n_embd // self.n_head) // 2)
-            else:
-                self.v_head_dim = 32  # Fallback default
+        if self.ffn_dim is None:
+            self.ffn_dim = -(-(8 * self.n_embd // 3) // 64) * 64
 
     def _set_device(self) -> None:
         """Set device if not specified or if auto."""
@@ -242,12 +269,8 @@ class Config:
             else:
                 self.device = "cpu"
 
-    def _setup_logging(self) -> None:
-        """Setup logging with centralized configuration."""
-        setup_logging(level=self.log_level, log_file=self.log_file)
-
-    def _set_random_seed(self) -> None:
-        """Set random seed for reproducibility."""
+    def seed_everything(self) -> None:
+        """Seed the global RNGs. Entry points call this once, explicitly."""
         torch.manual_seed(self.seed)
         if torch.cuda.is_available():
             torch.cuda.manual_seed(self.seed)
@@ -290,15 +313,17 @@ class Config:
         if self.n_embd % self.n_head != 0:
             raise ValueError("n_embd must be divisible by n_head")
 
-        # Validate ffn_type
-        if self.ffn_type not in {"xswiglu", "swiglu"}:
-            raise ValueError(
-                f"ffn_type must be 'xswiglu' or 'swiglu', got '{self.ffn_type}'"
-            )
+        if self.n_kv_head <= 0 or self.n_head % self.n_kv_head != 0:
+            raise ValueError("n_head must be divisible by n_kv_head")
 
-        # Validate deltanet_ratio
-        if self.deltanet_ratio < 1:
-            raise ValueError(f"deltanet_ratio must be >= 1, got {self.deltanet_ratio}")
+        if self.head_dim % 2 != 0:
+            raise ValueError("n_embd // n_head must be even (required by RoPE)")
+
+        if self.ffn_dim <= 0:
+            raise ValueError("ffn_dim must be positive")
+
+        if self.use_moe and not 1 <= self.top_k_experts <= self.num_experts:
+            raise ValueError("top_k_experts must be between 1 and num_experts")
 
         # Validate log level
         if not hasattr(logging, self.log_level.upper()):
@@ -376,6 +401,51 @@ class Config:
         """Get the configured device."""
         return self.device or "cpu"
 
+    def parameter_count(self) -> Dict[str, int]:
+        """Count model parameters from the config alone, without building it.
+
+        Returns:
+            total: all parameters
+            active: parameters a single token passes through (differs from
+                total only with a mixture of experts)
+            embedding: the tied token embedding
+        """
+        d, head_dim = self.n_embd, self.head_dim
+        embedding = self.vocab_size * d
+        attention = 2 * d * d + 2 * d * self.n_kv_head * head_dim + 2 * head_dim
+        norms = 2 * d
+        expert = 3 * d * self.ffn_dim
+        if self.use_moe:
+            router = self.num_experts * d
+            ffn_total = self.num_experts * expert + router
+            ffn_active = self.top_k_experts * expert + router
+        else:
+            ffn_total = ffn_active = expert
+        return {
+            "total": embedding + self.n_layer * (attention + norms + ffn_total) + d,
+            "active": embedding + self.n_layer * (attention + norms + ffn_active) + d,
+            "embedding": embedding,
+        }
+
+    @classmethod
+    def scale_preset(cls, name: str, device: Optional[str] = None) -> "Config":
+        """Create the model configuration for one rung of the scale ladder.
+
+        The block is identical at every rung; width, depth, context and
+        vocabulary grow together. The two largest rungs are mixtures of
+        experts: their total size is the name, but a token only passes through
+        ``top_k_experts`` experts per layer (see ``parameter_count``).
+
+        Args:
+            name: One of SCALE_LADDER's keys ("2M" ... "2T")
+            device: Device override (auto-detected if None)
+        """
+        if name not in SCALE_LADDER:
+            raise ValueError(
+                f"Unknown scale '{name}', expected one of {list(SCALE_LADDER)}"
+            )
+        return cls(dropout=0.0, device=device, **SCALE_LADDER[name])
+
     @classmethod
     def small_model_preset(
         cls,
@@ -410,10 +480,6 @@ class Config:
             n_layer=6,  # 6 layers (reduced from 12)
             block_size=block_size,  # Shorter context for efficiency
             dropout=0.2,  # Higher dropout for regularization
-            # Keep modern features that help at small scale
-            attention_type="gqa",  # GQA still efficient
-            position_encoding_type="rope",  # RoPE for position
-            use_moe=False,  # No MoE for small models (overkill)
             n_kv_head=2,  # Minimal KV heads for GQA
             # Vocabulary
             vocab_size=vocab_size,
@@ -464,10 +530,6 @@ class Config:
             n_layer=4,
             block_size=128,
             dropout=0.3,  # Increased from 0.2
-            # Simple architecture
-            attention_type="gqa",
-            position_encoding_type="rope",
-            use_moe=False,
             n_kv_head=1,
             # Vocabulary
             vocab_size=vocab_size,
@@ -498,14 +560,11 @@ class Config:
         cls,
         device: Optional[str] = None,
     ) -> "Config":
-        """Create an autocomplete model configuration (~22M parameters).
+        """Create an autocomplete model configuration (~19M parameters).
 
         Optimized for in-browser text generation of agentic coding prompts.
         Uses a 16K vocabulary BPE tokenizer and 512 context window.
         Trained with Muon+AdamW hybrid optimizer.
-
-        Note: ~22M params (not ~16M) due to xSwiGLU having 4 projections
-        per block (gate, up, down, expand). INT8 quantized: ~22MB.
 
         Training data is quality-filtered (~300-500K prompts) so epochs and
         dropout are tuned for a smaller but higher-signal dataset.
@@ -517,16 +576,12 @@ class Config:
             Config object with autocomplete model settings
         """
         return cls(
-            # Architecture (~22M params with xSwiGLU)
+            # Architecture (~19M params)
             n_embd=384,
             n_head=6,
             n_layer=8,
             block_size=512,
             dropout=0.15,
-            # Modern features
-            attention_type="gqa",
-            position_encoding_type="rope",
-            use_moe=False,
             n_kv_head=2,
             # Vocabulary
             vocab_size=16000,
@@ -558,19 +613,9 @@ class Config:
         cls,
         device: Optional[str] = None,
     ) -> "Config":
-        """Create a large autocomplete model configuration (~52M parameters).
+        """Create a large autocomplete model configuration (~46M parameters).
 
-        Qwen3.5-style hybrid architecture with DeltaNet+GQA attention (3:1 ratio),
-        standard SwiGLU FFN, 24K vocabulary, and 2048-token context.
-
-        Layer layout (12 layers): [D, D, D, GQA, D, D, D, GQA, D, D, D, GQA]
-        where D=GatedDeltaNet (9 layers) and GQA=GroupedQueryAttention (3 layers).
-
-        Parameter breakdown:
-          - 9 DeltaNet blocks x ~3.41M = ~30.7M
-          - 3 GQA blocks x ~3.02M = ~9.1M
-          - Embedding 24K x 512 = ~12.3M
-          - Total: ~52M parameters
+        512-wide, 12-layer model with a 24K vocabulary and 2048-token context.
 
         Args:
             device: Device override (auto-detected if None)
@@ -579,18 +624,12 @@ class Config:
             Config object with large autocomplete model settings
         """
         return cls(
-            # Architecture (~52M params with hybrid DeltaNet+GQA, SwiGLU)
+            # Architecture (~46M params)
             n_embd=512,
             n_head=8,
             n_layer=12,
             block_size=2048,
             dropout=0.12,
-            # Hybrid attention: 3:1 DeltaNet:GQA ratio
-            attention_type="hybrid",
-            position_encoding_type="rope",
-            ffn_type="swiglu",
-            deltanet_ratio=3,
-            use_moe=False,
             n_kv_head=2,
             # Vocabulary
             vocab_size=24000,
@@ -624,7 +663,7 @@ class Config:
     ) -> "Config":
         """Create a supervised fine-tuning configuration for coding autocomplete.
 
-        Matches the autocomplete_large_preset architecture exactly (~54M params)
+        Matches the autocomplete_large_preset architecture exactly
         with fine-tuning-appropriate hyperparameters: lower learning rate,
         higher dropout/weight decay for regularization, fewer epochs.
 
@@ -644,12 +683,6 @@ class Config:
             n_layer=12,
             block_size=2048,
             dropout=0.15,
-            # Modern features — match base model
-            attention_type="hybrid",
-            position_encoding_type="rope",
-            ffn_type="swiglu",
-            deltanet_ratio=3,
-            use_moe=False,
             n_kv_head=2,
             # Vocabulary — must match base model tokenizer
             vocab_size=24000,

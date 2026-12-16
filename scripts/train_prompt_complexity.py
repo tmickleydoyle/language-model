@@ -258,14 +258,13 @@ def main():
         n_kv_head=n_kv_head,
         block_size=MAX_LENGTH,
         dropout=DROPOUT,
-        attention_type="gqa",
-        position_encoding_type="rope",
         use_moe=False,
         batch_size=BATCH_SIZE,
         learning_rate=ADAMW_LR,
         weight_decay=WEIGHT_DECAY,
         device=device,
     )
+    config.seed_everything()
 
     # --- Model ---
     model = create_regression_model(

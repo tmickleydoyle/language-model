@@ -34,11 +34,7 @@ PROJECT_ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.config import Config  # noqa: E402
-from src.model.gpt import (  # noqa: E402
-    GatedDeltaNetAttention,
-    ModernGPTLanguageModel,
-    RotaryPositionalEmbedding,
-)
+from src.model.gpt import ModernGPTLanguageModel  # noqa: E402
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
@@ -48,7 +44,8 @@ logger = logging.getLogger(__name__)
 BROWSER_MODELS_DIR = Path.home() / "Repos" / "browser-models"
 BROWSER_MODEL_OUTPUT = BROWSER_MODELS_DIR / "models" / "autocomplete"
 BROWSER_TOKENIZER_OUTPUT = BROWSER_MODELS_DIR / "tokenizer_autocomplete"
-TOKENIZER_SOURCE = PROJECT_ROOT / "models" / "tokenizer_autocomplete"
+# Must be the tokenizer the model was trained with (see pretokenize_autocomplete.py).
+TOKENIZER_SOURCE = PROJECT_ROOT / "models" / "tokenizer_autocomplete_16k"
 
 KNOWMATIC_CLI_DIR = Path.home() / "Repos" / "knowmatic-cli"
 KNOWMATIC_MODEL_OUTPUT = KNOWMATIC_CLI_DIR / "models" / "sft"
@@ -77,69 +74,6 @@ MODEL_DEFAULTS = {
         },
     },
 }
-
-
-class RoPEONNXCompatible(nn.Module):
-    """ONNX-compatible RoPE using only real-valued operations.
-
-    ONNX does not support complex number operations, so we pre-compute
-    cos/sin values and apply rotation using real-valued math.
-    """
-
-    def __init__(self, original_rope: RotaryPositionalEmbedding) -> None:
-        super().__init__()
-        self.dim = original_rope.dim
-        self.max_seq_len = original_rope.max_seq_len
-        self.base = original_rope.base
-
-        inv_freq = 1.0 / (
-            self.base ** (torch.arange(0, self.dim, 2).float() / self.dim)
-        )
-        t = torch.arange(self.max_seq_len).float()
-        freqs = torch.outer(t, inv_freq)
-
-        self.register_buffer("cos_cached", freqs.cos(), persistent=False)
-        self.register_buffer("sin_cached", freqs.sin(), persistent=False)
-
-    def forward(self, x: torch.Tensor, seq_len=None) -> torch.Tensor:
-        if seq_len is None:
-            seq_len = x.shape[-2]
-
-        cos = self.cos_cached[:seq_len]
-        sin = self.sin_cached[:seq_len]
-
-        # Split into even/odd pairs and apply rotation
-        x_reshape = x.reshape(*x.shape[:-1], -1, 2)
-        x_even = x_reshape[..., 0]
-        x_odd = x_reshape[..., 1]
-
-        x_even_rot = x_even * cos - x_odd * sin
-        x_odd_rot = x_even * sin + x_odd * cos
-
-        result = torch.stack([x_even_rot, x_odd_rot], dim=-1)
-        return result.reshape(*x.shape)
-
-
-def patch_rope_for_onnx(model: nn.Module) -> nn.Module:
-    """Replace all RoPE modules with ONNX-compatible versions."""
-
-    def replace_rope(module: nn.Module) -> None:
-        for name, child in module.named_children():
-            if isinstance(child, RotaryPositionalEmbedding):
-                setattr(module, name, RoPEONNXCompatible(child))
-            else:
-                replace_rope(child)
-
-    replace_rope(model)
-    return model
-
-
-def patch_deltanet_for_onnx(model: nn.Module) -> nn.Module:
-    """Enable ONNX-compatible parallel forward in all DeltaNet layers."""
-    for module in model.modules():
-        if isinstance(module, GatedDeltaNetAttention):
-            module._onnx_mode = True
-    return model
 
 
 class AutocompleteONNXWrapper(nn.Module):
@@ -180,7 +114,7 @@ def export_to_onnx(
     checkpoint_path: Path,
     output_dir: Path,
     quantize: bool = True,
-    max_length: int = 512,
+    max_length: int = None,
     model_type: str = "autocomplete",
 ) -> Path:
     """Export model to ONNX format with optional INT8 quantization."""
@@ -192,19 +126,24 @@ def export_to_onnx(
 
     logger.info(f"Vocab size: {vocab_size}")
 
-    config = Config(**config_dict)
+    config = Config.from_dict(config_dict)
+    config.seed_everything()
     config.device = "cpu"
+
+    # Trace at the checkpoint's own context length. A hardcoded default (this was
+    # 2048, from when the preset was 2048-ctx) blows up in the forward pass as
+    # soon as a model is trained at a different block_size.
+    if max_length is None:
+        max_length = config.block_size
+    elif max_length > config.block_size:
+        raise ValueError(
+            f"--max-length {max_length} exceeds the checkpoint's block_size "
+            f"({config.block_size})"
+        )
+    logger.info(f"Tracing at sequence length: {max_length}")
 
     model = ModernGPTLanguageModel(config)
     model.load_state_dict(checkpoint["model_state_dict"])
-
-    # Patch RoPE for ONNX compatibility
-    logger.info("Patching RoPE modules for ONNX compatibility...")
-    model = patch_rope_for_onnx(model)
-
-    # Patch DeltaNet for ONNX compatibility (parallel formulation)
-    logger.info("Patching DeltaNet modules for ONNX compatibility...")
-    model = patch_deltanet_for_onnx(model)
 
     model.eval()
     model.to("cpu")
@@ -213,7 +152,7 @@ def export_to_onnx(
     wrapper = AutocompleteONNXWrapper(model)
     wrapper.eval()
 
-    logger.info("Model loaded and patched successfully")
+    logger.info("Model loaded")
 
     # Dummy input
     dummy_input = torch.randint(0, vocab_size, (1, max_length), dtype=torch.long)
@@ -364,8 +303,8 @@ def main() -> None:
     parser.add_argument(
         "--max-length",
         type=int,
-        default=2048,
-        help="Maximum sequence length",
+        default=None,
+        help="Maximum sequence length (default: the checkpoint's own block_size)",
     )
     parser.add_argument(
         "--copy-to-browser-models",

@@ -11,12 +11,18 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .gpt import RMSNorm
+from .gpt import (
+    ModernTransformerBlock,
+    RMSNorm,
+    VersionedModule,
+    init_embedding,
+    init_linear,
+)
 
 logger = logging.getLogger(__name__)
 
 
-class _GPTBackbone(nn.Module):
+class _GPTBackbone(VersionedModule):
     """GPT backbone without the LM head.
 
     Extracts hidden states from the transformer for downstream tasks.
@@ -31,12 +37,9 @@ class _GPTBackbone(nn.Module):
         # Token embedding
         self.token_embedding = nn.Embedding(config.vocab_size, config.n_embd)
 
-        # Import here to avoid circular import
-        from .gpt import ModernTransformerBlock
-
         # Transformer blocks
         self.blocks = nn.ModuleList(
-            [ModernTransformerBlock(config, layer_idx=i) for i in range(config.n_layer)]
+            [ModernTransformerBlock(config) for _ in range(config.n_layer)]
         )
 
         # Final normalization
@@ -52,13 +55,9 @@ class _GPTBackbone(nn.Module):
     def _init_weights(self, module: nn.Module):
         """Initialize weights."""
         if isinstance(module, nn.Linear):
-            nn.init.normal_(module.weight, mean=0.0, std=0.02)
-            if module.bias is not None:
-                nn.init.zeros_(module.bias)
+            init_linear(module, self.config.n_layer)
         elif isinstance(module, nn.Embedding):
-            nn.init.normal_(module.weight, mean=0.0, std=0.02)
-        elif isinstance(module, RMSNorm):
-            nn.init.ones_(module.weight)
+            init_embedding(module)
 
     def _count_parameters(self) -> int:
         """Count trainable parameters."""

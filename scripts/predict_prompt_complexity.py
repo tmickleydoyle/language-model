@@ -14,7 +14,7 @@ import torch
 PROJECT_ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.config import Config  # noqa: E402
+from src.config import Config, setup_logging  # noqa: E402
 from src.model.classification import GPTForRegression, create_regression_model  # noqa: E402
 from src.tokenizer_hf import HFTokenizer  # noqa: E402
 
@@ -51,6 +51,8 @@ def load_model(
     config_dict = checkpoint["config"]
     config_dict["device"] = device
     config = Config.from_dict(config_dict)
+    setup_logging(config.log_level, config.log_file)
+    config.seed_everything()
 
     model = create_regression_model(
         config,

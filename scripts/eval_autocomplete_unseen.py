@@ -121,7 +121,8 @@ def main() -> None:
     logger.info("Loading model from %s...", checkpoint_path)
     checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)
 
-    config = Config(**checkpoint["config"])
+    config = Config.from_dict(checkpoint["config"])
+    config.seed_everything()
     config.device = device
 
     model = ModernGPTLanguageModel(config)

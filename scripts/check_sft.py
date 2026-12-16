@@ -245,7 +245,8 @@ def main() -> None:
         print(f"    {p.name}{marker}")
 
     # Load model
-    config = Config(**checkpoint["config"])
+    config = Config.from_dict(checkpoint["config"])
+    config.seed_everything()
     config.device = device
 
     model = ModernGPTLanguageModel(config)

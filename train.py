@@ -17,7 +17,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).parent))
 
 try:
-    from src.config import Config
+    from src.config import Config, setup_logging
     from src.model import create_model_factory, create_recursive_model
     from src.data import TextDataset
     from src.training import Trainer
@@ -114,6 +114,8 @@ def train_model_optimized(args):
         latent_steps=args.latent_steps,
         early_stop_threshold=args.early_stop_threshold,
     )
+    setup_logging(config.log_level, config.log_file)
+    config.seed_everything()
     
     print(f"🏗️ Model: {config.n_layer}L-{config.n_embd}D-{config.n_head}H on {device}")
     print(f"⚙️ Training: dropout={config.dropout}, weight_decay={config.weight_decay}")

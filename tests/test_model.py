@@ -152,9 +152,9 @@ class TestBlock:
         assert hasattr(block, 'attention_norm')  # attention norm
         assert hasattr(block, 'ffn_norm')  # feedforward norm
 
-        from src.model.gpt import GroupedQueryAttention, SwiGLU, xSwiGLU, RMSNorm
+        from src.model.gpt import GroupedQueryAttention, SwiGLU, RMSNorm
         assert isinstance(block.attention, GroupedQueryAttention)
-        assert isinstance(block.feed_forward, (SwiGLU, xSwiGLU))  # Modern uses xSwiGLU
+        assert isinstance(block.feed_forward, SwiGLU)
         assert isinstance(block.attention_norm, RMSNorm)
         assert isinstance(block.ffn_norm, RMSNorm)
 

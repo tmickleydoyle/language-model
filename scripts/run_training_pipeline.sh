@@ -69,7 +69,7 @@ fi
 
 # Step 3: Pre-tokenize
 echo ""
-if [ -f "$PROJECT_ROOT/data/tokenized_autocomplete/train.pt" ]; then
+if [ -f "$PROJECT_ROOT/data/tokenized_autocomplete/train.bin" ]; then
     echo "[3/4] SKIP: Tokenized data already exists"
 else
     echo "[3/4] Pre-tokenizing data..."

@@ -19,21 +19,26 @@ from torch.optim import Optimizer
 
 logger = logging.getLogger(__name__)
 
+# Most elements orthogonalized in one batched call (1 GiB of float32). Same-shape
+# matrices are stacked up to this size, so a model with hundreds of layers needs
+# a handful of Newton-Schulz calls per step while temporary memory stays bounded.
+NS_BATCH_ELEMENTS = 2**28
+
 
 def newtonschulz5(G: torch.Tensor, steps: int = 5, eps: float = 1e-7) -> torch.Tensor:
-    """Apply Newton-Schulz iteration to orthogonalize a matrix.
+    """Apply Newton-Schulz iteration to orthogonalize matrices.
 
     This function approximates the nearest semi-orthogonal matrix to G.
     The result satisfies UV^T where USV^T is the SVD of G, effectively
     normalizing all singular values to 1.
 
     Args:
-        G: Input gradient matrix (2D tensor)
+        G: Gradient matrix, or a batch of same-shaped matrices (..., rows, cols)
         steps: Number of Newton-Schulz iterations (default: 5)
         eps: Small value for numerical stability
 
     Returns:
-        Orthogonalized matrix of same shape as G
+        Orthogonalized tensor of same shape as G
     """
     # Tuned coefficients for fast convergence
     a, b, c = (3.4445, -4.7750, 2.0315)
@@ -45,23 +50,23 @@ def newtonschulz5(G: torch.Tensor, steps: int = 5, eps: float = 1e-7) -> torch.T
     else:
         X = G.to(torch.float32)
 
-    # Normalize to unit norm
-    X = X / (X.norm() + eps)
+    # Normalize each matrix to unit norm
+    X = X / (X.norm(dim=(-2, -1), keepdim=True) + eps)
 
     # Transpose if tall matrix (more rows than columns)
-    transposed = G.size(0) > G.size(1)
+    transposed = G.size(-2) > G.size(-1)
     if transposed:
-        X = X.T
+        X = X.mT
 
     # Newton-Schulz iterations
     for _ in range(steps):
-        A = X @ X.T
+        A = X @ X.mT
         B = b * A + c * A @ A
         X = a * X + B @ X
 
     # Transpose back if needed
     if transposed:
-        X = X.T
+        X = X.mT
 
     return X.to(original_dtype)
 
@@ -180,35 +185,42 @@ class Muon(Optimizer):
 
     def _step_muon(self) -> None:
         """Update parameters using Muon optimizer."""
+        by_shape: Dict[torch.Size, List[torch.nn.Parameter]] = {}
         for p in self.muon_params:
-            if p.grad is None:
-                continue
+            if p.grad is not None:
+                by_shape.setdefault(p.shape, []).append(p)
 
-            grad = p.grad
-
-            # Initialize momentum buffer if needed
-            if p not in self.muon_state:
-                self.muon_state[p] = torch.zeros_like(grad)
-
-            buf = self.muon_state[p]
-
-            # Apply momentum (Nesterov or standard)
-            buf.mul_(self.momentum).add_(grad)
-
-            if self.nesterov:
-                # Nesterov: use grad + momentum * buf
-                update = grad + self.momentum * buf
-            else:
-                update = buf
-
-            # Apply Newton-Schulz orthogonalization
-            update_orth = zeropower_via_newtonschulz5(update, steps=self.ns_steps)
-
+        for shape, params in by_shape.items():
             # Scale by sqrt(max(m, n)) for proper normalization
-            scale = max(p.size(0), p.size(1)) ** 0.5
+            scale = max(shape) ** 0.5
+            batch = max(1, NS_BATCH_ELEMENTS // params[0].numel())
+            for start in range(0, len(params), batch):
+                group = params[start : start + batch]
+                updates = torch.stack([self._momentum_update(p) for p in group])
 
-            # Update parameters
-            p.add_(update_orth, alpha=-self.lr * scale)
+                # Apply Newton-Schulz orthogonalization to the whole group
+                orthogonal = zeropower_via_newtonschulz5(updates, steps=self.ns_steps)
+
+                for p, update in zip(group, orthogonal):
+                    p.add_(update, alpha=-self.lr * scale)
+
+    def _momentum_update(self, p: torch.nn.Parameter) -> torch.Tensor:
+        """Advance the momentum buffer of ``p`` and return its update direction."""
+        grad = p.grad
+
+        # Initialize momentum buffer if needed
+        if p not in self.muon_state:
+            self.muon_state[p] = torch.zeros_like(grad)
+
+        buf = self.muon_state[p]
+
+        # Apply momentum (Nesterov or standard)
+        buf.mul_(self.momentum).add_(grad)
+
+        if self.nesterov:
+            # Nesterov: use grad + momentum * buf
+            return grad + self.momentum * buf
+        return buf
 
     def _step_adamw(self) -> None:
         """Update parameters using AdamW optimizer."""

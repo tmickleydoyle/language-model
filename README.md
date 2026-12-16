@@ -36,36 +36,79 @@ python ask.py fine_tuned_model --interactive
 
 ## Model Architecture
 
-This implementation includes modern transformer improvements:
-- **Grouped Query Attention**: More efficient than standard multi-head attention
-- **RMSNorm**: Better normalization than LayerNorm
-- **RoPE**: Rotary positional encoding for better position understanding
-- **xSwiGLU**: Advanced activation function
-- **QK-Norm**: Improved training stability
-- **Flash Attention**: Optimized attention computation
+One decoder block is used at every size; only the numbers in the config change.
+
+- **Pre-norm residual blocks** with RMSNorm
+- **Grouped-query attention** with QK-norm, using PyTorch's fused `scaled_dot_product_attention`
+- **RoPE** rotary position embeddings, applied along the sequence axis and shared by all layers
+- **SwiGLU** feed-forward, or a **mixture of SwiGLU experts** (`use_moe`) for the largest models
+- **Tied** input/output embeddings
+- **Key/value cache** for generation and optional **gradient checkpointing** for training
+
+Checkpoints record an architecture version. Checkpoints saved before version 2
+(which fixed RoPE and initialisation) are refused on load and have to be retrained.
 
 ## Configuration Options
-
-You can customize the model architecture by modifying the config:
 
 ```python
 from src.config import Config
 
-# Standard configuration
 config = Config(
     n_embd=512,        # Embedding dimension
-    n_head=8,          # Number of attention heads  
-    n_layer=6,         # Number of transformer layers
-    block_size=1024,   # Context window size
-    vocab_size=32000   # Vocabulary size
+    n_head=8,          # Query heads
+    n_kv_head=2,       # Key/value heads (n_head // 4 if omitted)
+    n_layer=6,         # Transformer blocks
+    block_size=1024,   # Context window
+    vocab_size=32000,  # Vocabulary size
 )
-
-# Advanced options
-config.attention_type = 'mla'     # Use Multi-Head Latent Attention (memory efficient)
-config.attention_type = 'swa'     # Use Sliding Window Attention (long sequences)
-config.position_encoding_type = 'cope'  # Use Contextual Position Encoding
-config.use_moe = True             # Use Mixture of Experts (scalable capacity)
+config.parameter_count()   # {"total": ..., "active": ..., "embedding": ...}
 ```
+
+Unknown fields raise instead of being ignored, both in the constructor and on
+assignment. Constructing a `Config` has no side effects; call
+`config.seed_everything()` to seed the RNGs.
+
+### Scale ladder
+
+`Config.scale_preset(name)` returns the model shape for one rung:
+
+| Rung | Width | Layers | Heads (q/kv) | Context | Feed-forward | Parameters |
+|------|-------|--------|--------------|---------|--------------|------------|
+| 2M   | 128   | 4      | 4 / 1        | 512     | dense        | 1.8M  |
+| 20M  | 384   | 9      | 6 / 2        | 512     | dense        | 20.3M |
+| 200M | 1024  | 16     | 16 / 4       | 2048    | dense        | 210M  |
+| 2B   | 2304  | 32     | 36 / 9       | 4096    | dense        | 1.93B |
+| 20B  | 5120  | 70     | 40 / 10      | 8192    | dense        | 20.0B |
+| 200B | 6144  | 64     | 48 / 12      | 16384   | 32 experts, 2 active  | 200B (18.9B active) |
+| 2T   | 8192  | 96     | 64 / 16      | 32768   | 128 experts, 8 active | 1.99T (141B active) |
+
+Rungs up to 200M have been built and trained for a few steps on CPU. The larger
+rungs are parameter arithmetic only and have never been instantiated.
+
+## Training a language model
+
+```bash
+python scripts/download_autocomplete_data.py     # data/autocomplete/{train,val}.jsonl
+python scripts/pretokenize_autocomplete.py       # data/tokenized_autocomplete/{train,val}.bin + meta.json
+python scripts/train_autocomplete.py             # autocomplete preset
+python scripts/train_autocomplete.py --scale 200M --max_steps 50000
+torchrun --nproc_per_node 4 scripts/train_autocomplete.py --scale 200M   # DistributedDataParallel
+```
+
+Tokens are stored as two-byte integers and read through a memory map. The loop
+(`src/training/lm_trainer.py`) is step based, checkpoints atomically every
+`--checkpoint_interval` steps and resumes exactly. Every `TrainConfig` field is a
+command-line flag. The ones that trade speed against memory:
+
+| Flag | Effect |
+|------|--------|
+| `--precision auto\|fp32\|bf16\|fp16` | Mixed precision; `auto` picks bf16 on CUDA and fp32 elsewhere |
+| `--no-chunked_loss` | Hold the logits of the whole batch: a few percent faster, more memory |
+| `--gradient_checkpointing` | Recompute block activations in backward: far less memory, slower steps |
+| `--compile` | `torch.compile` the model |
+
+Training above roughly 5B parameters needs sharded training (FSDP or similar),
+which is not implemented.
 
 ## Project Structure
 

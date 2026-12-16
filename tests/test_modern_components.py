@@ -7,7 +7,6 @@ import math
 from src.model.gpt import (
     RMSNorm,
     RotaryPositionalEmbedding,
-    ContextualPositionalEmbedding,
     GroupedQueryAttention,
     SwiGLU,
     ModernTransformerBlock,
@@ -74,76 +73,93 @@ class TestRMSNorm:
 
 
 class TestRotaryPositionalEmbedding:
-    """Test cases for RotaryPositionalEmbedding class."""
+    """Test cases for RotaryPositionalEmbedding class.
+
+    Inputs are laid out as (batch, heads, seq, dim), the layout attention uses.
+    """
 
     def test_rope_initialization(self):
         """Test RoPE initialization."""
-        dim = 64
-        max_seq_len = 1024
-        rope = RotaryPositionalEmbedding(dim, max_seq_len)
-        
-        assert rope.dim == dim
-        assert rope.max_seq_len == max_seq_len
-        assert rope.base == 10000.0
-        
-        # Check precomputed frequencies
-        assert hasattr(rope, 'inv_freq')
-        assert hasattr(rope, 'freqs_cis')
-        assert rope.freqs_cis.shape[0] == max_seq_len
+        rope = RotaryPositionalEmbedding(64, 1024)
+
+        assert rope.dim == 64
+        assert rope.max_seq_len == 1024
+        assert rope.cos.shape == (1024, 32)
+        assert rope.sin.shape == (1024, 32)
+
+    def test_rope_rejects_odd_dimension(self):
+        """Feature pairs are rotated, so the dimension must be even."""
+        with pytest.raises(ValueError):
+            RotaryPositionalEmbedding(63, 16)
 
     def test_rope_forward(self):
         """Test RoPE forward pass."""
-        dim = 64
-        seq_len = 32
-        rope = RotaryPositionalEmbedding(dim)
-        
-        batch_size = 2
-        x = torch.randn(batch_size, seq_len, dim)
-        
+        rope = RotaryPositionalEmbedding(64, 128)
+        x = torch.randn(2, 4, 32, 64)
+
         output = rope(x)
-        
+
         assert output.shape == x.shape
         assert output.dtype == x.dtype
         assert torch.isfinite(output).all()
 
-    def test_rope_position_invariance(self):
-        """Test that RoPE preserves magnitude."""
-        dim = 32  # Use smaller dim for easier testing
-        rope = RotaryPositionalEmbedding(dim)
-        
-        x = torch.randn(1, 10, dim)
-        output = rope(x)
-        
-        # RoPE should preserve the magnitude (approximately)
-        input_norm = torch.norm(x, dim=-1)
-        output_norm = torch.norm(output, dim=-1)
-        assert torch.allclose(input_norm, output_norm, atol=1e-5)
+    def test_rope_preserves_magnitude(self):
+        """A rotation must not change vector norms."""
+        rope = RotaryPositionalEmbedding(32, 64)
+        x = torch.randn(1, 2, 10, 32)
 
-    def test_rope_sequence_extension(self):
-        """Test RoPE with sequences longer than precomputed."""
-        dim = 32
-        initial_max_len = 16
-        rope = RotaryPositionalEmbedding(dim, initial_max_len)
-        
-        # Test with longer sequence
-        long_seq_len = 32
-        x = torch.randn(1, long_seq_len, dim)
-        
         output = rope(x)
-        assert output.shape == x.shape
-        assert rope.freqs_cis.shape[0] >= long_seq_len
+
+        assert torch.allclose(torch.norm(x, dim=-1), torch.norm(output, dim=-1), atol=1e-5)
+
+    def test_rope_depends_on_position_not_head(self):
+        """The same vector must rotate differently per position, identically per head."""
+        rope = RotaryPositionalEmbedding(32, 64)
+        x = torch.randn(32).expand(1, 4, 10, 32)
+
+        output = rope(x)
+
+        assert not torch.allclose(output[:, :, 0], output[:, :, 5], atol=1e-3)
+        assert torch.allclose(output[:, 0], output[:, 3])
+        # Position 0 is the identity rotation
+        assert torch.allclose(output[:, :, 0], x[:, :, 0], atol=1e-6)
+
+    def test_rope_scores_depend_on_relative_position(self):
+        """Query/key dot products must only depend on the position difference."""
+        rope = RotaryPositionalEmbedding(32, 64)
+        q = torch.randn(32).expand(1, 1, 20, 32)
+        k = torch.randn(32).expand(1, 1, 20, 32)
+
+        scores = rope(q) @ rope(k).transpose(-2, -1)
+
+        # Same offset (3) at different absolute positions
+        assert torch.allclose(scores[0, 0, 5, 2], scores[0, 0, 15, 12], atol=1e-4)
+        # Different offsets give different scores
+        assert not torch.allclose(scores[0, 0, 5, 2], scores[0, 0, 5, 4], atol=1e-4)
+
+    def test_rope_offset_matches_slice(self):
+        """Rotating a suffix with an offset must equal slicing the full rotation."""
+        rope = RotaryPositionalEmbedding(32, 64)
+        x = torch.randn(1, 2, 12, 32)
+
+        assert torch.allclose(rope(x[:, :, 7:], offset=7), rope(x)[:, :, 7:], atol=1e-6)
+
+    def test_rope_rejects_positions_beyond_table(self):
+        """Positions past max_seq_len must fail loudly."""
+        rope = RotaryPositionalEmbedding(32, 16)
+
+        with pytest.raises(ValueError):
+            rope(torch.randn(1, 1, 17, 32))
+        with pytest.raises(ValueError):
+            rope(torch.randn(1, 1, 4, 32), offset=13)
 
     def test_rope_different_base(self):
         """Test RoPE with different base values."""
-        dim = 32
-        bases = [1000.0, 10000.0, 100000.0]
-        
-        x = torch.randn(1, 16, dim)
-        
-        for base in bases:
-            rope = RotaryPositionalEmbedding(dim, base=base)
-            output = rope(x)
-            assert torch.isfinite(output).all()
+        x = torch.randn(1, 2, 16, 32)
+
+        for base in [1000.0, 10000.0, 100000.0]:
+            rope = RotaryPositionalEmbedding(32, 16, base=base)
+            assert torch.isfinite(rope(x)).all()
 
 
 class TestGroupedQueryAttention:
@@ -164,7 +180,7 @@ class TestGroupedQueryAttention:
         assert hasattr(attention, 'k_proj')
         assert hasattr(attention, 'v_proj')
         assert hasattr(attention, 'o_proj')
-        assert hasattr(attention, 'pos_encoding')  # RoPE or CoPE (was 'rope')
+        assert isinstance(attention.rope, RotaryPositionalEmbedding)
 
     def test_gqa_forward(self, small_model_config):
         """Test GQA forward pass."""
@@ -195,9 +211,14 @@ class TestGroupedQueryAttention:
         with torch.no_grad():
             output = attention(x)
         
-        # First two positions should not be significantly affected by future tokens
+        # Changing future tokens must not change earlier outputs
+        x_changed = x.clone()
+        x_changed[0, 2:, :] = -50.0
+        with torch.no_grad():
+            output_changed = attention(x_changed)
+
         assert torch.isfinite(output).all()
-        assert output.shape == x.shape
+        assert torch.allclose(output[0, :2], output_changed[0, :2], atol=1e-5)
 
     def test_gqa_kv_repetition(self, small_model_config):
         """Test KV head repetition functionality."""
@@ -208,13 +229,15 @@ class TestGroupedQueryAttention:
         n_kv_head = attention.n_kv_head
         head_dim = attention.head_dim
         
-        # Create dummy KV tensor
-        kv = torch.randn(batch_size, seq_len, n_kv_head, head_dim)
-        
-        repeated_kv = attention._repeat_kv(kv)
-        
-        expected_shape = (batch_size, seq_len, attention.n_head, head_dim)
-        assert repeated_kv.shape == expected_shape
+        # Create dummy KV tensor in attention layout (batch, kv_heads, seq, head_dim)
+        kv = torch.randn(batch_size, n_kv_head, seq_len, head_dim)
+
+        repeated_kv = attention._expand_kv(kv)
+
+        assert repeated_kv.shape == (batch_size, attention.n_head, seq_len, head_dim)
+        # Query head h reads key/value head h // n_rep
+        for head in range(attention.n_head):
+            assert torch.equal(repeated_kv[:, head], kv[:, head // attention.n_rep])
 
     def test_gqa_different_kv_heads(self):
         """Test GQA with different numbers of KV heads."""
@@ -251,8 +274,9 @@ class TestSwiGLU:
         assert hasattr(swiglu, 'down_proj')
         
         # Check dimensions
-        expected_hidden = int(8 * small_model_config.n_embd / 3)
-        expected_hidden = ((expected_hidden + 255) // 256) * 256
+        expected_hidden = small_model_config.ffn_dim
+        assert expected_hidden % 64 == 0
+        assert expected_hidden >= 8 * small_model_config.n_embd / 3
         
         assert swiglu.gate_proj.in_features == small_model_config.n_embd
         assert swiglu.gate_proj.out_features == expected_hidden
@@ -325,11 +349,10 @@ class TestModernTransformerBlock:
 
     def test_modern_block_initialization(self, small_model_config):
         """Test ModernTransformerBlock initialization."""
-        from src.model.gpt import xSwiGLU
         block = ModernTransformerBlock(small_model_config)
 
         assert isinstance(block.attention, GroupedQueryAttention)
-        assert isinstance(block.feed_forward, (SwiGLU, xSwiGLU))  # Modern uses xSwiGLU
+        assert isinstance(block.feed_forward, SwiGLU)
         assert isinstance(block.attention_norm, RMSNorm)
         assert isinstance(block.ffn_norm, RMSNorm)
 
@@ -418,10 +441,9 @@ class TestModernGPTLanguageModel:
         """Test that RoPE is properly integrated in modern model."""
         model = ModernGPTLanguageModel(small_model_config)
 
-        # Check that attention layers have positional encoding (RoPE or CoPE)
+        # Every attention layer shares the model's single position table
         for block in model.blocks:
-            assert hasattr(block.attention, 'pos_encoding')
-            assert isinstance(block.attention.pos_encoding, (RotaryPositionalEmbedding, ContextualPositionalEmbedding))
+            assert block.attention.rope is model.rope
 
     def test_modern_model_generation_quality(self, small_model_config):
         """Test generation quality improvements."""

@@ -359,6 +359,7 @@ def main() -> None:
 
     # Create config and load base model
     config = Config.sft_preset(device=device)
+    config.seed_everything()
     model = load_base_model(config, base_model_path, device)
 
     total_params = sum(p.numel() for p in model.parameters())
