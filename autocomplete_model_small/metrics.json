@@ -1,0 +1,81 @@
+{
+  "best_val_loss": 2.416247539520264,
+  "best_val_ppl": 11.203738749545304,
+  "steps": 4500,
+  "training_time_minutes": 37.213243035475415,
+  "total_params": 2803072,
+  "vocab_size": 16000,
+  "history": [
+    {
+      "loss": 3.466465492248535,
+      "smoothed_loss": 3.466465492248535,
+      "step": 500
+    },
+    {
+      "loss": 3.0084729766845704,
+      "smoothed_loss": 3.0084729766845704,
+      "step": 1000
+    },
+    {
+      "loss": 2.769288206100464,
+      "smoothed_loss": 2.769288206100464,
+      "step": 1500
+    },
+    {
+      "loss": 2.6373102855682373,
+      "smoothed_loss": 2.6373102855682373,
+      "step": 2000
+    },
+    {
+      "loss": 2.5544540596008303,
+      "smoothed_loss": 2.5544540596008303,
+      "step": 2500
+    },
+    {
+      "loss": 2.495660438537598,
+      "smoothed_loss": 2.495660438537598,
+      "step": 3000
+    },
+    {
+      "loss": 2.457675533294678,
+      "smoothed_loss": 2.457675533294678,
+      "step": 3500
+    },
+    {
+      "loss": 2.4313982009887694,
+      "smoothed_loss": 2.4313982009887694,
+      "step": 4000
+    },
+    {
+      "loss": 2.416247539520264,
+      "smoothed_loss": 2.416247539520264,
+      "step": 4500
+    }
+  ],
+  "hyperparameters": {
+    "data_dir": "/Users/tmickleydoyle/Repos/language-model/data/tokenized_autocomplete_small",
+    "output_dir": "/Users/tmickleydoyle/Repos/language-model/autocomplete_model_small",
+    "max_steps": 4500,
+    "batch_size": 16,
+    "grad_accum_steps": 1,
+    "muon_lr": 0.002,
+    "adamw_lr": 0.001,
+    "momentum": 0.95,
+    "ns_steps": 5,
+    "weight_decay": 0.01,
+    "warmup_ratio": 0.03,
+    "min_lr_ratio": 0.1,
+    "label_smoothing": 0.0,
+    "grad_clip": 1.0,
+    "eval_interval": 500,
+    "eval_batches": 25,
+    "eval_seed": 1234,
+    "early_stop_patience": 5,
+    "checkpoint_interval": 250,
+    "log_interval": 100,
+    "precision": "auto",
+    "compile": false,
+    "chunked_loss": true,
+    "seed": 42
+  }
+}
