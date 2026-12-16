@@ -28,10 +28,11 @@ apply() {
 
 echo "Protecting $REPO"
 
-# main, in two rulesets (.github/rulesets/):
-#   checks: CI must pass, no force-pushes, no deletion. Nobody can bypass it.
-#   review: changes arrive by pull request with a code owner's approval.
-#           Admins may merge their own pull request without a second person.
+# Rulesets (.github/rulesets/):
+#   main-checks:  CI must pass, no force-pushes, no deletion. Nobody can bypass it.
+#   main-review:  changes arrive by pull request with a code owner's approval.
+#                 Admins may merge their own pull request without a second person.
+#   release-tags: only admins create, move or delete tags, and so releases.
 for file in "$HERE"/rulesets/*.json; do
     name=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["name"])' "$file")
     ruleset_id=$(gh api "repos/$REPO/rulesets" --jq ".[] | select(.name == \"$name\") | .id")
@@ -50,6 +51,13 @@ apply "only actions published by GitHub" -X PUT "repos/$REPO/actions/permissions
     -F github_owned_allowed=true -F verified_allowed=false
 apply "read-only workflow token" -X PUT "repos/$REPO/actions/permissions/workflow" \
     -f default_workflow_permissions=read -F can_approve_pull_request_reviews=false
+
+# Releases cannot be edited once published: nobody can swap the weights
+# attached to one.
+apply "immutable releases" -X PUT "repos/$REPO/immutable-releases"
+
+# Nothing uses the wiki; leave no unreviewed place to publish under this name.
+apply "wiki off" -X PATCH "repos/$REPO" -F has_wiki=false
 
 # Dependencies
 apply "Dependabot alerts" -X PUT "repos/$REPO/vulnerability-alerts"

@@ -8,7 +8,7 @@ step-based training loop and the datasets it reads. The scripts built on it
 from .config import SCALE_LADDER, Config
 from .model import GPTLanguageModel
 
-__version__ = "0.2.0"
+__version__ = "0.1.0"
 
 __all__ = [
     "SCALE_LADDER",

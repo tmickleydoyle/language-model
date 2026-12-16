@@ -6,8 +6,18 @@ prompt autocomplete that learns from what you send it.
 
 ![The autocomplete suggests "f the" for "The capital o". After the prompt "what is the capital of Ohio?" is sent, the same typing gets "f Ohio".](docs/autocomplete-learning.gif)
 
-No trained weights are included. Everything below trains from scratch, on a
-laptop if that is what you have.
+Everything below trains from scratch, on a laptop if that is what you have.
+To try the model in the recording without training it, take its weights from
+the [latest release](https://github.com/tmickleydoyle/language-model/releases/latest):
+
+```bash
+mkdir -p release && cd release
+curl -LO https://github.com/tmickleydoyle/language-model/releases/latest/download/autocomplete-general-2.8M.pth
+curl -LO https://github.com/tmickleydoyle/language-model/releases/latest/download/tokenizer.json
+cd ..
+python scripts/serve_autocomplete.py --checkpoint release/autocomplete-general-2.8M.pth \
+    --tokenizer release
+```
 
 **Contents:** [Train a model](#train-a-model-on-hugging-face-data) ·
 [How it works](#how-it-works) · [Measured](#measured) ·
@@ -451,7 +461,8 @@ seen. Checkpoints
 record the model's shape and an architecture version: a checkpoint of another
 shape in the same directory is not resumed from, a `best_model.pth` of another
 shape is renamed instead of overwritten, and weights from an older version of
-the architecture are refused.
+the architecture are refused. A checkpoint holds tensors and plain values only
+and is loaded as such, so a checkpoint file cannot run code.
 
 **Memory.** `--gradient-checkpointing` stores no activations inside the blocks
 and recomputes them during back-propagation: far less memory, slower steps.

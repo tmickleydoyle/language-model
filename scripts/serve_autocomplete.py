@@ -141,9 +141,7 @@ class Completer:
         cls, checkpoint_path: Path, tokenizer_path: Path, device: str
     ) -> "Completer":
         """Load a checkpoint saved by the training loop."""
-        checkpoint = torch.load(
-            checkpoint_path, map_location=device, weights_only=False
-        )
+        checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=True)
         config = Config.from_dict(checkpoint["config"])
         config.device = device
 

@@ -42,6 +42,8 @@ actions published by GitHub, pinned to a commit.
   `ARCH_VERSION`, so older checkpoints are refused instead of misread.
 - The pictures in `docs/` are part of the explanation. If the code they draw
   changes, they change with it.
+- Checkpoints hold tensors and plain values only, and every `torch.load` passes
+  `weights_only=True`. Do not put objects in a checkpoint.
 - Never commit data, tokenizers, checkpoints, exports or logs. `.gitignore`
   covers the places the scripts write to.
 - Numbers in the README are measurements. Change one only with a new

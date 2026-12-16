@@ -162,7 +162,11 @@ def evaluate(
 
 
 def save_checkpoint(path: Path, payload: Dict[str, Any]) -> None:
-    """Write a checkpoint so that a crash mid-write cannot corrupt ``path``."""
+    """Write a checkpoint so that a crash mid-write cannot corrupt ``path``.
+
+    The payload holds tensors and plain values only, so every loader can use
+    ``weights_only=True`` and a checkpoint file can never run code.
+    """
     tmp_path = path.with_name(path.name + ".tmp")
     torch.save(payload, tmp_path)
     os.replace(tmp_path, path)
@@ -178,7 +182,7 @@ def archive_incompatible_best_model(output_dir: Path, config: Config) -> None:
     if not best_path.exists():
         return
 
-    existing = torch.load(best_path, map_location="cpu", weights_only=False)
+    existing = torch.load(best_path, map_location="cpu", weights_only=True)
     old_arch = architecture_of(existing.get("config", {}))
     if old_arch == architecture_of(config.to_dict()):
         return
@@ -223,7 +227,7 @@ def find_resume_checkpoint(output_dir: Path, config: Config) -> Optional[Path]:
     if not candidate.exists():
         return None
 
-    saved = torch.load(candidate, map_location="cpu", weights_only=False)
+    saved = torch.load(candidate, map_location="cpu", weights_only=True)
     if saved.get("arch_version", 1) == ARCH_VERSION and architecture_of(
         saved.get("config", {})
     ) == architecture_of(config.to_dict()):
@@ -310,7 +314,7 @@ def train(
         Path(resume) if resume else find_resume_checkpoint(output_dir, model_config)
     )
     if resume_path is not None:
-        checkpoint = torch.load(resume_path, map_location=device, weights_only=False)
+        checkpoint = torch.load(resume_path, map_location=device, weights_only=True)
         saved_tokens = checkpoint.get("data_tokens")
         if saved_tokens is not None and saved_tokens != data_tokens:
             raise ValueError(
@@ -335,7 +339,7 @@ def train(
             sampler.manual_seed(cfg.seed + rank + 1_000_003 * step)
         logger.info(f"Resumed from {resume_path} at step {step}")
     elif init_from is not None:
-        checkpoint = torch.load(init_from, map_location=device, weights_only=False)
+        checkpoint = torch.load(init_from, map_location=device, weights_only=True)
         require_same_tokenizer(checkpoint, train_data, init_from)
         model.load_state_dict(checkpoint["model_state_dict"])
         logger.info(f"Initialised weights from {init_from}")

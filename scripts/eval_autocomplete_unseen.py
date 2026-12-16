@@ -123,7 +123,7 @@ def main() -> None:
     logger.info("Vocab size: %d", tokenizer.vocab_size)
 
     logger.info("Loading model from %s...", checkpoint_path)
-    checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)
+    checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=True)
     tokenizer.check_fingerprint(checkpoint.get("tokenizer"), str(checkpoint_path))
 
     config = Config.from_dict(checkpoint["config"])
