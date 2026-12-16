@@ -264,6 +264,23 @@ class TestTrain:
         assert checkpoint["tokenizer"] == "abc123"
         assert checkpoint["data_tokens"] == {"train": VOCAB * 40, "val": VOCAB * 8}
 
+    def test_weights_from_another_tokenizer_are_refused(self, data_dir, tmp_path):
+        counts = {"train": VOCAB * 40, "val": VOCAB * 8}
+        write_meta(data_dir, VOCAB, counts, "first")
+        first_dir = tmp_path / "first"
+        train(model_config(), train_config(data_dir, first_dir, max_steps=3))
+
+        write_meta(data_dir, VOCAB, counts, "second")
+
+        with pytest.raises(ValueError, match="different tokenizer"):
+            train(
+                model_config(),
+                train_config(data_dir, tmp_path / "second", max_steps=3),
+                init_from=str(first_dir / "best_model.pth"),
+            )
+        with pytest.raises(ValueError, match="different tokenizer"):
+            train(model_config(), train_config(data_dir, first_dir, max_steps=6))
+
     def test_init_from_starts_a_fresh_run_with_the_given_weights(
         self, data_dir, tmp_path
     ):

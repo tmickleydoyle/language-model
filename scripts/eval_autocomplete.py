@@ -183,11 +183,11 @@ def main() -> None:
     logger.info("-" * 40)
 
     if (args.data_dir / "val.bin").exists():
-        val_tokens = torch.from_numpy(
-            TokenDataset(args.data_dir, "val", config.block_size).tokens.astype(
-                np.int64
-            )
+        val_data = TokenDataset(args.data_dir, "val", config.block_size)
+        tokenizer.check_fingerprint(
+            val_data.tokenizer_fingerprint, f"The data in {args.data_dir}"
         )
+        val_tokens = torch.from_numpy(val_data.tokens.astype(np.int64))
         ppl = compute_perplexity(model, val_tokens, device, config.block_size)
         logger.info(f"Validation perplexity: {ppl:.2f}")
     else:

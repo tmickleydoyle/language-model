@@ -147,7 +147,7 @@ class TestCompleter:
     def test_a_long_unbroken_run_is_not_a_word_to_finish(self, completer, monkeypatch):
         prompts = scripted(completer, monkeypatch, ids("never used"))
 
-        result = completer.complete("see https://example.com/" + "a" * 40)
+        result = completer.complete("see https://example.com/" + "a" * 80)
 
         assert result["completion"] == ""
         assert prompts == []
@@ -558,6 +558,8 @@ class TestHttp:
             # A name pointed at this machine, with a matching Origin
             {"Host": "evil.example:8765", "Origin": "http://evil.example:8765"},
             {"Host": ""},
+            {"Host": "[::1]evil.example:8765"},
+            {"Host": "127.0.0.1.evil.example:8765"},
         ],
     )
     def test_requests_from_other_sites_are_refused(self, base_url, headers):

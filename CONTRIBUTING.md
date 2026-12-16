@@ -35,8 +35,8 @@ actions published by GitHub, pinned to a commit.
 - `language_model/` is the library: typed, covered by tests, no side effects on
   import. `Config` describes the model and its device; training settings go
   into `TrainConfig`.
-- `scripts/` are entry points. They are not run by the tests, so
-  `tests/test_scripts.py` checks them statically: imports resolve, `Config`
+- `scripts/` are entry points. Apart from the server they are not run by the
+  tests, so `tests/test_scripts.py` checks them statically: imports resolve, `Config`
   fields exist, and every script path and flag shown in the docs is real.
 - A change to the model that alters what a checkpoint means needs a new
   `ARCH_VERSION`, so older checkpoints are refused instead of misread.

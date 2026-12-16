@@ -228,13 +228,18 @@ def main() -> None:
             logger.info("Sample completions:")
             generate_samples(model, tokenizer, prompts)
 
-    summary = train(
-        config,
-        cfg,
-        resume=args.resume,
-        on_eval=sample_after_eval,
-        init_from=args.init_from,
-    )
+    try:
+        summary = train(
+            config,
+            cfg,
+            resume=args.resume,
+            on_eval=sample_after_eval,
+            init_from=args.init_from,
+        )
+    except ValueError as error:
+        # Data, tokenizer and checkpoint that do not belong together
+        logger.error(str(error))
+        sys.exit(1)
 
     logger.info("=" * 60)
     logger.info(f"Training finished at step {summary['steps']:,}")

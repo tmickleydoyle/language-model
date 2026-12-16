@@ -22,6 +22,7 @@ import json
 import logging
 import math
 import os
+import re
 import sys
 import threading
 import time
@@ -56,8 +57,12 @@ MAX_TEXT_CHARS = 20_000
 MAX_NEW_TOKENS = 64
 MAX_TEMPERATURE = 2.0
 MAX_BODY_BYTES = 1_000_000
-# Longest half-typed word, in tokens, the model is asked to finish
-MAX_HEALING_TOKENS = 16
+# Most tokens of typed text after the last space (a half-typed word, an
+# identifier, a path) that the model is asked to spell out and continue.
+# Longer unbroken runs get no suggestion.
+MAX_HEALING_TOKENS = 64
+# A Host header: a name or address, or a bracketed IPv6 address, and a port
+HOST_HEADER = re.compile(r"^(?:\[([0-9A-Fa-f:.]+)\]|([^\[\]:/@\s]+))(?::\d+)?$")
 SENT_SHOWN = 20  # sent prompts listed by /info for the page to display
 
 
@@ -190,7 +195,7 @@ class Completer:
         context, required = split_typed_text(text)
         healing_tokens = len(self.tokenizer.encode(required)) if required else 0
         if healing_tokens > MAX_HEALING_TOKENS:
-            # A long unbroken run (a URL, a hash) is not a word to finish.
+            # Too long an unbroken run (a long URL, a hash) to finish.
             return {"completion": "", "tokens": 0, "ms": 0.0, "confidence": None}
         total_new_tokens = max_new_tokens + healing_tokens
 
@@ -536,10 +541,10 @@ def make_handler(learner: RecentLearner, sent: SentPrompts, ui_file: Path) -> ty
             only to ``localhost`` and to IP addresses.
             """
             host = self.headers.get("Host", "")
-            if host.startswith("["):
-                name = host[1 : host.find("]")]
-            else:
-                name = host.rsplit(":", 1)[0]
+            parsed = HOST_HEADER.match(host)
+            if parsed is None:
+                return False
+            name = parsed.group(1) or parsed.group(2)
             if name != "localhost":
                 try:
                     ipaddress.ip_address(name)

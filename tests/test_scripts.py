@@ -134,7 +134,7 @@ def script_flags(script: Path) -> set:
 
 
 # Flags of other programs that the docs mention
-FOREIGN_FLAGS = {"--nproc_per_node", "--index-url", "--check"}
+FOREIGN_FLAGS = {"--nproc_per_node", "--check"}
 
 
 @pytest.mark.parametrize("document", DOCS, ids=script_id)

@@ -18,7 +18,7 @@ import os
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Union
 
 import torch
 import torch.distributed as dist
@@ -200,6 +200,23 @@ def archive_incompatible_best_model(output_dir: Path, config: Config) -> None:
     )
 
 
+def require_same_tokenizer(
+    checkpoint: Dict[str, Any], data: TokenDataset, path: Union[str, Path]
+) -> None:
+    """Refuse weights trained with another tokenizer than the data's.
+
+    Token ids mean something else under another tokenizer, so the weights
+    would be worse than a fresh start while looking like a head start. Data
+    and checkpoints from before fingerprints were recorded are accepted.
+    """
+    saved, current = checkpoint.get("tokenizer"), data.tokenizer_fingerprint
+    if saved is not None and current is not None and saved != current:
+        raise ValueError(
+            f"{path} was trained with a different tokenizer (fingerprint {saved}) "
+            f"than the data (fingerprint {current})."
+        )
+
+
 def find_resume_checkpoint(output_dir: Path, config: Config) -> Optional[Path]:
     """Return latest_checkpoint.pth if it belongs to this architecture."""
     candidate = output_dir / "latest_checkpoint.pth"
@@ -300,9 +317,10 @@ def train(
                 f"{resume_path} belongs to a run on other data ({saved_tokens} "
                 f"tokens; {cfg.data_dir} has {data_tokens}). Continuing it here "
                 "would mix two corpora under one step count. Use another output "
-                "directory, or pass the checkpoint as init_from to start a new "
-                "run from its weights."
+                "directory; pass the checkpoint as init_from there to start the "
+                "new run from its weights."
             )
+        require_same_tokenizer(checkpoint, train_data, resume_path)
         model.load_state_dict(checkpoint["model_state_dict"])
         optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
         step = checkpoint["step"]
@@ -318,6 +336,7 @@ def train(
         logger.info(f"Resumed from {resume_path} at step {step}")
     elif init_from is not None:
         checkpoint = torch.load(init_from, map_location=device, weights_only=False)
+        require_same_tokenizer(checkpoint, train_data, init_from)
         model.load_state_dict(checkpoint["model_state_dict"])
         logger.info(f"Initialised weights from {init_from}")
 

@@ -108,7 +108,7 @@ data was encoded with, and two tokenizers of the same size are
 indistinguishable by shape. So the tokenizer step refuses to replace an
 existing tokenizer, token files and checkpoints record which tokenizer made
 them and every script refuses a different one, and a training run is not
-resumed on data other than the data it started on.
+resumed on data of another size than the data it started on.
 
 ### Train something bigger
 
@@ -167,7 +167,8 @@ python scripts/serve_autocomplete.py --checkpoint autocomplete_model_small/best_
 ```
 
 Training took 37 minutes on an Apple-silicon laptop CPU and reached a
-validation loss of 2.42. To make it finish everyday English as well, continue
+validation loss of 2.42. That run used a tokenizer trained before this
+recipe, so expect slightly different numbers. To make it finish everyday English as well, continue
 it on Simple English Wikipedia, SQuAD questions and Alpaca instructions:
 
 ```bash
