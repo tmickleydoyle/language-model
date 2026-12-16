@@ -10,10 +10,13 @@ Only the current `main` branch is supported.
 
 ## What to know before running this code
 
-- **Checkpoints are pickle files.** The scripts load them with
-  `torch.load(..., weights_only=False)`, which runs whatever code the file
-  contains. Load only checkpoints you trained yourself or got from someone you
-  trust.
+- **Checkpoints are loaded as data.** Every `torch.load` in this repository
+  uses `weights_only=True`, which accepts tensors and plain values and refuses
+  anything that could run code. A checkpoint from a stranger can still be a
+  model that behaves badly; it cannot take over your machine by being loaded.
+- **Released weights cannot be swapped.** Releases are immutable once
+  published and only admins can create tags. The release notes list a SHA-256
+  for every file.
 - **The autocomplete server has no authentication.** It binds to `127.0.0.1`
   by default and is meant for one person on their own machine. It refuses
   requests that a page on another site could make: those with a foreign
@@ -33,6 +36,8 @@ Only the current `main` branch is supported.
 - Workflows run with a read-only token and use only GitHub's own actions,
   pinned to a commit. They run on `pull_request` and on pushes to `main`,
   never on `pull_request_target`, so code from a fork does not see a secret.
+- Only admins can create, move or delete tags, and published releases cannot
+  be edited.
 - Dependabot alerts are on, and Dependabot keeps the pinned actions current.
 
 The settings are in `.github/rulesets/` and are applied with

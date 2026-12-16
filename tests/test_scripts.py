@@ -142,3 +142,19 @@ def test_every_flag_written_in_the_docs_exists(document):
     known = set().union(*(script_flags(script) for script in SCRIPTS)) | FOREIGN_FLAGS
     written = set(re.findall(r"(?<![\w-])(--[a-z][\w-]*)", document.read_text()))
     assert not sorted(written - known)
+
+
+def test_checkpoints_are_never_unpickled_as_code():
+    """Every torch.load must be restricted to tensors and plain values."""
+    sources = [*SCRIPTS, *(ROOT / "language_model").rglob("*.py")]
+    loads = 0
+    for source in sources:
+        for node in ast.walk(ast.parse(source.read_text())):
+            if isinstance(node, ast.Call) and ast.unparse(node.func) == "torch.load":
+                loads += 1
+                safe = [kw for kw in node.keywords if kw.arg == "weights_only"]
+                assert safe and ast.unparse(safe[0].value) == "True", (
+                    f"{script_id(source)}:{node.lineno} loads a checkpoint without "
+                    "weights_only=True"
+                )
+    assert loads >= 8

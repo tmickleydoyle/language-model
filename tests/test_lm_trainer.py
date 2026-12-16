@@ -227,8 +227,8 @@ class TestTrain:
             resume=str(straight / "step_3.pth"),
         )
 
-        expected = torch.load(straight / "latest_checkpoint.pth", weights_only=False)
-        actual = torch.load(resumed / "latest_checkpoint.pth", weights_only=False)
+        expected = torch.load(straight / "latest_checkpoint.pth", weights_only=True)
+        actual = torch.load(resumed / "latest_checkpoint.pth", weights_only=True)
         assert actual["step"] == expected["step"] == 6
         for key, value in expected["model_state_dict"].items():
             assert torch.equal(actual["model_state_dict"][key], value), key
@@ -258,7 +258,7 @@ class TestTrain:
         output_dir = tmp_path / "run"
         train(model_config(), train_config(data_dir, output_dir, max_steps=3))
 
-        checkpoint = torch.load(output_dir / "best_model.pth", weights_only=False)
+        checkpoint = torch.load(output_dir / "best_model.pth", weights_only=True)
 
         assert TokenDataset(data_dir, "train", BLOCK).tokenizer_fingerprint == "abc123"
         assert checkpoint["tokenizer"] == "abc123"
@@ -281,14 +281,32 @@ class TestTrain:
         with pytest.raises(ValueError, match="different tokenizer"):
             train(model_config(), train_config(data_dir, first_dir, max_steps=6))
 
+    def test_a_checkpoint_that_carries_code_is_refused(self, data_dir, tmp_path):
+        """A pickle can run anything when loaded; a checkpoint must not be able to."""
+        import pickle
+
+        marker = tmp_path / "ran"
+
+        class Payload:
+            def __reduce__(self):
+                return (marker.write_text, ("code ran",))
+
+        output_dir = tmp_path / "run"
+        output_dir.mkdir()
+        torch.save(
+            {"config": {}, "bomb": Payload()}, output_dir / "latest_checkpoint.pth"
+        )
+
+        with pytest.raises(pickle.UnpicklingError):
+            train(model_config(), train_config(data_dir, output_dir, max_steps=3))
+        assert not marker.exists()
+
     def test_init_from_starts_a_fresh_run_with_the_given_weights(
         self, data_dir, tmp_path
     ):
         source = tmp_path / "source"
         train(model_config(), train_config(data_dir, source, max_steps=3))
-        source_weights = torch.load(
-            source / "latest_checkpoint.pth", weights_only=False
-        )
+        source_weights = torch.load(source / "latest_checkpoint.pth", weights_only=True)
 
         # Zero learning rates: whatever the new run saves is what it started from.
         summary = train(
@@ -306,7 +324,7 @@ class TestTrain:
         )
 
         target = torch.load(
-            tmp_path / "target" / "latest_checkpoint.pth", weights_only=False
+            tmp_path / "target" / "latest_checkpoint.pth", weights_only=True
         )
         assert target["step"] == 2
         assert [entry["step"] for entry in summary["history"]] == [1, 2]

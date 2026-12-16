@@ -160,7 +160,7 @@ def main() -> None:
 
     # Load model
     logger.info(f"Loading model from {checkpoint_path}...")
-    checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)
+    checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=True)
     tokenizer.check_fingerprint(checkpoint.get("tokenizer"), str(checkpoint_path))
 
     config = Config.from_dict(checkpoint["config"])
