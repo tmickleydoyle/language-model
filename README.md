@@ -4,10 +4,15 @@ A decoder-only transformer in PyTorch with one block design from 2 million to
 2 trillion parameters, a training loop that resumes where it stopped, and a
 prompt autocomplete that learns from what you send it.
 
-![The autocomplete suggests "f the" for "The capital o". After the prompt "what is the capital of Ohio?" is sent, the same typing gets "f Ohio".](demo/autocomplete-learning.gif)
+![The autocomplete suggests "f the" for "The capital o". After the prompt "what is the capital of Ohio?" is sent, the same typing gets "f Ohio".](docs/autocomplete-learning.gif)
 
 No trained weights are included. Everything below trains from scratch, on a
 laptop if that is what you have.
+
+**Contents:** [Train a model](#train-a-model-on-hugging-face-data) ·
+[How it works](#how-it-works) · [Measured](#measured) ·
+[Evaluation and export](#evaluation-and-export) · [Limits](#limits) ·
+[Layout](#layout) · [Development](#development)
 
 ## Train a model on Hugging Face data
 
@@ -41,6 +46,8 @@ python scripts/train_autocomplete.py --scale 2M --max-steps 2000 \
 # 5. Type to it at http://127.0.0.1:8765
 python scripts/serve_autocomplete.py
 ```
+
+![Five steps: download, tokenizer, encode, train, serve, and the files each one writes](docs/pipeline.svg)
 
 | Step | Reads | Writes |
 |------|-------|--------|
@@ -123,7 +130,7 @@ step 4 then trains the 19M preset for 94,500 updates.
 
 ### The model in the recording
 
-The recording at the top ([video](demo/autocomplete-learning.mp4)) shows the
+The recording at the top ([video](docs/autocomplete-learning.mp4)) shows the
 same 2.8M-parameter model trained on prompts people type to coding assistants,
 about 130K of them drawn from six Hugging Face datasets:
 
@@ -160,48 +167,206 @@ python scripts/serve_autocomplete.py --checkpoint autocomplete_model_general/bes
     --tokenizer models/tokenizer_small
 ```
 
-## The autocomplete
+## How it works
 
-`scripts/serve_autocomplete.py` serves `ui/autocomplete.html` with the
-standard library only.
+A language model does one thing: given the text so far, it gives every possible
+next piece of text a probability. Training shows it real text and adjusts its
+weights so that the piece that really came next gets more probability.
+Generating is running it in a loop: pick a next piece, append it, ask again.
+The rest of this section is how this repository does those two things, in the
+order the data flows.
 
-- **Suggestions.** The continuation appears inline as you type; Tab accepts it,
-  Esc dismisses it. A half-typed word is continued: the model reads up to the
-  last word boundary and may only produce tokens that spell out what was typed
-  after it.
-- **Confidence.** A suggestion stops before the first token the model gives less
-  than 50% probability (adjustable under Settings), so an unsure model suggests
-  a word or nothing rather than a guess.
-- **Learning.** Enter sends the prompt and the model learns from it: a working
-  copy is fine-tuned for at most 30 steps on the three most recently sent
-  prompts, always restarting from the trained weights, in about a second on a
-  CPU. After "what is the capital of Ohio?", typing "The capital o" suggests
-  "f Ohio", and so does asking in different words. Suggestions that come from
-  what it learned are marked "Personal".
-- **Control.** "Learn from these" switches between the adapted and the trained
-  model; "Forget all" resets it.
+### 1. Text becomes numbers
 
-This is the model's own prediction, not a lookup of earlier prompts, so learning
-moves the whole model a little. Two things keep that in check: training stops as
-soon as the prompt is learned, and a second loss term holds the model's
-predictions on text it generated itself close to what they were. Measured on
-held-out prompts with the 2.8M model, one learned prompt costs about 0.05 loss
-and eight cost about 0.2; without those two guards, 32 training steps cost 0.63.
+**Tokens.** The model does not see characters or words but tokens: pieces of
+text from a fixed vocabulary. `scripts/train_autocomplete_tokenizer.py` learns
+that vocabulary from your data with byte-level BPE. It starts from the 256
+possible bytes and keeps merging the pair of pieces that occurs most often into
+a new piece, until there are 16,000. Common words end up as one token, rare
+words as several, and any text at all can be encoded. A word usually carries
+the space before it (`" capital"` is one token), which matters for the
+autocomplete later.
 
-Sent prompts are stored in plain text in `data/sent_prompts.jsonl`.
+**Special tokens.** Four ids are reserved: `<pad>` 0, `<unk>` 1, `<bos>` 2 and
+`<eos>` 3. Every text is stored as `<bos>`, its tokens, `<eos>`, cut off at
+2,046 tokens, so the model learns where a text starts and where it should stop.
 
-## The model
+**Token files.** `scripts/pretokenize_autocomplete.py` writes all texts end to
+end into one flat file of two-byte integers, `train.bin`, and a second one for
+validation. Training reads them through a memory map, so the size of the corpus
+costs disk, not memory.
 
-One block is used at every size; only the numbers in the config change.
+**Training examples.** One example is a window of consecutive tokens at a
+random place in that file, one context long (512 tokens for the small models).
+The input is the window; the target is the same window shifted by one token.
+Every position is therefore a prediction task of its own, 512 of them per
+window, all computed in one pass.
 
-- Pre-norm residual blocks with RMSNorm
-- Grouped-query attention with QK-norm, through PyTorch's fused
-  `scaled_dot_product_attention`
-- Rotary position embeddings, one table shared by all layers
-- SwiGLU feed-forward, or a mixture of SwiGLU experts for the largest models
-- Tied input and output embeddings
-- A key/value cache for generation, and optional gradient checkpointing and a
-  chunked loss to cut training memory
+### 2. The model
+
+![The model: embedding, a stack of identical blocks, a final norm and an output projection tied to the embedding. One block is attention then feed-forward, each added back to the stream.](docs/architecture.svg)
+
+**The stream.** Each token id selects a row of the embedding table: a vector of
+`n_embd` numbers. That vector is the token's entry in the *residual stream*.
+Nothing ever replaces it. Every layer reads the stream and adds something to
+it, which is what the "add" circles in the picture are.
+
+**Blocks.** The model is `n_layer` copies of one block. A block does two
+things. *Attention* lets each token collect information from the tokens before
+it; it is the only place where tokens interact. The *feed-forward* layer then
+works on each token on its own. Both normalise what they read first (pre-norm)
+and add their result back.
+
+**Normalisation.** RMSNorm divides a vector by its root mean square and
+multiplies each feature by a learned gain:
+
+```
+y = x / sqrt(mean(x²) + 1e-6) × gain
+```
+
+It is always computed in 32-bit floats, because the mean of squares overflows
+in half precision.
+
+**Output.** After the last block and one more RMSNorm, the output projection
+turns each token's vector into one score per vocabulary entry, and a softmax
+turns the scores into probabilities for the next token. That projection is the
+embedding table itself, used in the other direction ("tied" weights), so a
+token has one representation whether it is read or predicted. In the 2.8M
+model the table is 2.0M of the 2.8M parameters.
+
+There are no bias terms anywhere and no table of positions. Position is handled
+inside attention.
+
+### 3. Attention
+
+![Grouped-query attention: three projections; queries and keys normalised and rotated by position; each key/value head shared by a group of query heads; causal attention; output projection.](docs/attention.svg)
+
+For every token, attention answers: which earlier tokens matter here, and what
+should be taken from them?
+
+1. **Three projections.** From each token's vector the layer computes a *query*
+   (what this token is looking for), a *key* (what it offers to others) and a
+   *value* (what others receive if they attend to it).
+2. **Heads.** The three are split into heads of `n_embd / n_head` features.
+   Each head attends on its own, so different heads can track different things.
+3. **Grouped queries.** There are fewer key and value heads than query heads
+   (`n_kv_head`, a quarter of `n_head` by default), and each one serves a group
+   of query heads. That shrinks the key and value projections, and the memory
+   generation needs, by `n_head / n_kv_head`.
+4. **QK-norm.** Queries and keys are each passed through an RMSNorm before they
+   are compared. The attention score is a dot product, and without this its
+   size would follow the size of the weights, which drifts during training.
+5. **Rotary positions (RoPE).** This is where order enters. The features of a
+   query or key are taken in pairs (feature `i` with feature `i + head_dim/2`),
+   and each pair is rotated by an angle that grows with the token's position:
+   `position × 10000^(-2i/head_dim)`. When a query at position `m` meets a key at
+   position `n`, the rotations cancel except for `m - n`, so the score depends
+   on how far apart the two tokens are, not on where they sit. The sines and
+   cosines are computed once and shared by every layer; there is nothing to
+   learn.
+6. **Causality.** A token may attend to itself and to earlier tokens, never to
+   later ones. That is what lets one pass train every position at once, and
+   what makes generation consistent with training.
+7. **Mixing.** For each query head the scores over the allowed tokens go
+   through a softmax, and the result weights the values:
+   `softmax(q·k / sqrt(head_dim)) · v`. This runs in PyTorch's
+   `scaled_dot_product_attention`.
+8. **Back to the stream.** The heads are joined, projected by `o_proj`, and
+   added to the residual stream.
+
+**The cache.** When generating, the keys and values of earlier tokens never
+change, because nothing later can influence them. They are kept per layer (for
+the key/value heads only, which is where grouped queries pay off), and a new
+token computes just its own. Once the text outgrows the context the window has
+to slide, every position shifts, and generation falls back to recomputing the
+last context each step.
+
+### 4. Feed-forward
+
+![Left: SwiGLU, two projections of which one gates the other, then a projection back. Right: a router sends each token to a few of many SwiGLU experts.](docs/feedforward.svg)
+
+**SwiGLU.** The feed-forward layer is `down(silu(gate(x)) × up(x))`: two
+projections up to a wider space, one of them squashed by SiLU and used to gate
+the other, and a projection back. The wider space is `ffn_dim`, 8/3 of
+`n_embd` rounded up to a multiple of 64.
+
+**Mixture of experts.** The 200B and 2T rungs replace that one layer with many
+of them ("experts") and a router. The router scores every expert for every
+token; the token goes through the top few, and their outputs are averaged with
+the router's probabilities, rescaled to sum to one. Total parameters grow with
+the number of experts while the work per token grows only with how many are
+used. A small extra loss keeps the router from sending everything to the same
+experts:
+
+```
+balance = num_experts × Σ over experts (share of tokens routed to it × its mean router probability)
+```
+
+It equals 1 when routing is even, and is added to the training loss with a
+weight of 0.01.
+
+### 5. Starting values
+
+Before training, weights are drawn from a normal distribution with standard
+deviation `min(0.02, 1/sqrt(inputs))`. The second term only matters for layers
+wider than 2,500, where it keeps the output from growing with the width. The
+two projections that write into the residual stream (`o_proj` and `down_proj`)
+are scaled down further, by `sqrt(2 × n_layer)`, so that adding two things per
+block does not make the stream grow with depth. Gains start at 1.
+
+### 6. The loss
+
+The model is scored with cross-entropy: minus the log of the probability it
+gave to the token that really came next, averaged over every position in the
+batch. A model that knows nothing scores `ln(16000) = 9.68`. The TinyStories
+model above reaches 2.43, which is as uncertain as choosing among
+`e^2.43 = 11.3` equally likely tokens; that number is the perplexity.
+
+The scores for one batch are the largest thing training holds: batch × context
+× vocabulary numbers, 524 MB for 16 × 512 × 16,000, and growing with both
+vocabulary and context. So the loss is computed over 2^25 scores at a time, and
+each such chunk is thrown away after the forward pass and recomputed when
+gradients flow back through it. Memory peaks at one chunk instead of the whole
+batch, and the price is running the output projection twice (4% slower; see
+[Measured](#measured)). `--no-chunked-loss` turns it off.
+
+With a mixture of experts, the balance loss of every layer is added. Label
+smoothing is available (`--label-smoothing`); validation always reports the
+plain cross-entropy.
+
+### 7. Scale ladder
+
+![Parameters per rung on a logarithmic axis, from 1.8M to 1.99T. For the two largest rungs most parameters are experts a token is not routed to.](docs/scale-ladder.svg)
+
+The same block is used at every size. `Config.scale_preset(name)` returns the
+numbers for one rung:
+
+| Rung | Width | Layers | Heads (q/kv) | Context | Feed-forward | Parameters |
+|------|-------|--------|--------------|---------|--------------|------------|
+| 2M   | 128   | 4      | 4 / 1        | 512     | dense        | 1.8M  |
+| 20M  | 384   | 9      | 6 / 2        | 512     | dense        | 20.3M |
+| 200M | 1024  | 16     | 16 / 4       | 2048    | dense        | 210M  |
+| 2B   | 2304  | 32     | 36 / 9       | 4096    | dense        | 1.93B |
+| 20B  | 5120  | 70     | 40 / 10      | 8192    | dense        | 20.0B |
+| 200B | 6144  | 64     | 48 / 12      | 16384   | 32 experts, 2 active  | 200B (18.9B active) |
+| 2T   | 8192  | 96     | 64 / 16      | 32768   | 128 experts, 8 active | 1.99T (141B active) |
+
+The count follows directly from the shapes
+(`Config.parameter_count()` computes it without building the model):
+
+```
+embedding   = vocab_size × n_embd                               (also the output projection)
+attention   = 2 × n_embd² + 2 × n_embd × n_kv_head × head_dim   (q, o and k, v)
+              + 2 × head_dim                                    (the two QK-norm gains)
+feedforward = 3 × n_embd × ffn_dim                              (× num_experts, plus a router, with experts)
+norms       = 2 × n_embd per block, n_embd at the end
+total       = embedding + n_layer × (attention + feedforward + norms) + n_embd
+```
+
+The table assumes each rung's own vocabulary. The training script replaces it
+with the tokenizer's, which is why the 2M rung has 2.8M parameters with a
+16,000-token vocabulary: 2,048,000 in the embedding, 188,736 in each of the 4
+blocks, 128 in the final norm.
 
 ```python
 import torch
@@ -221,30 +386,119 @@ config.parameter_count()  # {"total": ..., "active": ..., "embedding": ...}
 in the trainer's `TrainConfig`. Unknown fields raise, in the constructor and on
 assignment, and constructing a `Config` has no side effects.
 
-### Scale ladder
+### 8. Training
 
-`Config.scale_preset(name)` returns the shape for one rung:
+![One training step: windows of tokens from disk, the model's predictions, the loss, gradients, clipping, two optimizers, and the learning-rate schedule.](docs/training.svg)
 
-| Rung | Width | Layers | Heads (q/kv) | Context | Feed-forward | Parameters |
-|------|-------|--------|--------------|---------|--------------|------------|
-| 2M   | 128   | 4      | 4 / 1        | 512     | dense        | 1.8M  |
-| 20M  | 384   | 9      | 6 / 2        | 512     | dense        | 20.3M |
-| 200M | 1024  | 16     | 16 / 4       | 2048    | dense        | 210M  |
-| 2B   | 2304  | 32     | 36 / 9       | 4096    | dense        | 1.93B |
-| 20B  | 5120  | 70     | 40 / 10      | 8192    | dense        | 20.0B |
-| 200B | 6144  | 64     | 48 / 12      | 16384   | 32 experts, 2 active  | 200B (18.9B active) |
-| 2T   | 8192  | 96     | 64 / 16      | 32768   | 128 experts, 8 active | 1.99T (141B active) |
+`language_model/training/lm_trainer.py` repeats one step `max_steps` times:
 
-The counts assume each rung's own vocabulary; the training script replaces it
-with the tokenizer's, which is why the 2M rung has 2.8M parameters above.
+1. **Read.** Take `batch_size` random windows from `train.bin`.
+2. **Predict and score.** Run the model and compute the loss. On a CUDA GPU
+   this runs in 16-bit floats (`--precision`); norms and the loss stay in
+   32-bit.
+3. **Gradients.** Back-propagate. With `--grad-accum-steps N` steps 1 to 3 run
+   `N` times and the gradients add up, which gives a larger batch without the
+   memory for it.
+4. **Clip.** If the gradient's overall length exceeds 1, scale it down to 1.
+5. **Update**, with two optimizers:
+   - **Muon** for every weight matrix in attention and feed-forward. It keeps
+     a momentum of the gradient (0.95, Nesterov) and then replaces that matrix
+     by, approximately, the nearest one whose singular values are all 1, using
+     five rounds of Newton-Schulz iteration. The update then has the same strength in every
+     direction instead of being dominated by a few. It is multiplied by the
+     learning rate and `sqrt(max(rows, columns))`. Matrices of the same shape
+     are orthogonalised together in one batched call.
+   - **AdamW** for the embedding table and the norm gains, which are not
+     matrices acting on the stream in the same way: betas 0.9 and 0.95, weight
+     decay 0.01.
+6. **Learning rate.** Both rates rise linearly over the first 5% of the run
+   and then follow a cosine down to 10% of their peak.
 
-## Training loop
+**Validation.** Every `--eval-interval` steps the model is scored on held-out
+windows. They are the same windows every time, so two numbers from the same
+run are comparable. The best model so far is saved as `best_model.pth`, and
+training stops early after five evaluations without improvement. A few
+completions of validation texts are logged along the way.
 
-`language_model/training/lm_trainer.py` is a step-based loop over memory-mapped
-token files. It uses Muon for the weight matrices and AdamW for embeddings and
-norms, writes checkpoints atomically, and a resumed run continues with the same
-batches it would have seen. Every field of its `TrainConfig` is a flag of
-`scripts/train_autocomplete.py`.
+**Checkpoints and resuming.** Every `--checkpoint-interval` steps
+`latest_checkpoint.pth` is written to a temporary file and renamed, so a crash
+cannot leave half a file. It holds the weights, both optimizers' state, the
+step, the history and the state of the random generator that picks windows. A
+resumed run therefore sees exactly the batches it would have seen. Checkpoints
+record the model's shape and an architecture version: a checkpoint of another
+shape in the same directory is not resumed from, a `best_model.pth` of another
+shape is renamed instead of overwritten, and weights from an older version of
+the architecture are refused.
+
+**Memory.** `--gradient-checkpointing` stores no activations inside the blocks
+and recomputes them during back-propagation: far less memory, slower steps.
+Together with the chunked loss it took a 16 × 512 batch from 4.84 GiB to
+1.43 GiB.
+
+**Several GPUs.** Under `torchrun` each process draws its own windows and
+gradients are averaged with `DistributedDataParallel`; the first process
+evaluates and writes checkpoints.
+
+### 9. Generating
+
+`model.generate` runs the loop from the top of this section. Each step takes
+the scores for the next token and:
+
+- divides them by `temperature` (below 1 favours the likely tokens, 0 in the
+  server means always the most likely one),
+- optionally keeps only the `top_k` highest, or the smallest set whose
+  probabilities add up to `top_p`,
+- samples one token from what is left and appends it.
+
+It stops after `max_new_tokens`, or when the model produces `<eos>`. A
+`logits_processor` can edit the scores before sampling; the autocomplete uses
+that hook.
+
+### 10. The autocomplete
+
+![While you type: split at the last space, spell out what was typed, continue while confident. When you send: retrain a working copy on the three most recent prompts, held close to the original.](docs/autocomplete.svg)
+
+`scripts/serve_autocomplete.py` serves `ui/autocomplete.html` with the
+standard library only.
+
+**Finishing what you typed.** If the text ends in the middle of a word, as in
+"The capital o", its tokens are ones the model never saw in training, where
+`" of"` is a single token. So the model reads only up to the last space, and
+its first tokens are restricted to ones that spell out what was typed after it.
+" o" can become " of" or " on", never " the".
+
+**Only when confident.** The server takes the most likely token at each step
+and stops before the first one that has less than 50% probability (adjustable
+under Settings). A half-finished word is trimmed back to the last whole one.
+An unsure model suggests one word, or nothing, rather than a guess.
+
+**Learning from what you send.** Enter sends the prompt, and the model learns
+from it:
+
+- A *working copy* of the model is set back to the trained weights. It always
+  starts from there, so nothing accumulates, a prompt stops having any effect
+  once it is no longer among the three most recent, and "Forget all" is simply
+  that reset.
+- The copy is trained on the three most recent prompts for at most 30 steps
+  (AdamW, learning rate 0.001), which takes about a second on a CPU.
+- Training on three sentences pulls the whole model towards them. Two things
+  hold it back. Training stops as soon as the loss on the prompts is 0.5 or
+  lower. And every step also minimises *drift*: when the server starts, the
+  trained model writes 16 short passages of its own and records what it
+  predicts at each token; the copy is penalised (KL divergence, weight 4) for
+  predicting anything else there.
+
+After "what is the capital of Ohio?", typing "The capital o" suggests "f Ohio",
+and so does asking in different words. It is the model's own prediction, not a
+lookup of earlier prompts. Suggestions that come from what it learned are
+marked "Personal"; "Learn from these" switches between the copy and the trained
+model.
+
+The cost, measured on held-out prompts with the 2.8M model: one learned prompt
+raises the loss elsewhere by about 0.05, and eight by about 0.2. Without the
+two guards, 32 training steps raise it by 0.63.
+
+Sent prompts are stored in plain text in `data/sent_prompts.jsonl`.
 
 ## Measured
 
@@ -304,7 +558,7 @@ language_model/         the package
   tokenizer_hf.py       the tokenizer wrapper
 scripts/                data, tokenizer, training, evaluation, serving, export
 ui/autocomplete.html    the browser UI
-demo/                   the recording above, as a GIF and as a video
+docs/                   the pictures in this README and the recording
 tests/
 ```
 

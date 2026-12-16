@@ -22,7 +22,8 @@ classifiers = [
 dependencies = [
     "torch>=2.5",
     "numpy>=1.24",
-    "tokenizers>=0.15",
+    # 1.0 replaced the API this code uses (training, get_vocab)
+    "tokenizers>=0.15,<1",
 ]
 
 [project.optional-dependencies]

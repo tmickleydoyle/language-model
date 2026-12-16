@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="270" viewBox="0 0 880 270" role="img" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title>From a Hugging Face dataset to a model you can type to: five steps and the files each one writes</title>
+<defs><marker id="arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0,0.5 L8.5,4.5 L0,8.5 z" fill="#57606a"/></marker></defs>
+<rect x="0.5" y="0.5" width="879" height="269" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+<rect x="24" y="44" width="152" height="84" rx="7" fill="#f6f8fa" stroke="#afb8c1" stroke-width="1.3"/>
+<text x="100.0" y="76.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">1  Download</text>
+<text x="100.0" y="93.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">stream one text</text>
+<text x="100.0" y="109.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">column from the Hub</text>
+<line x1="100" y1="128" x2="100" y2="168" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="24" y="170" width="152" height="40" rx="7" fill="#ffffff" stroke="#afb8c1" stroke-width="1.3"/>
+<text x="100.0" y="188.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">{train,val}.jsonl</text>
+<text x="100" y="232" text-anchor="middle" font-size="11" font-weight="400" fill="#57606a" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">data/autocomplete/</text>
+<path d="M176,190 L185,190 L185,86 L193,86" fill="none" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="194" y="44" width="152" height="84" rx="7" fill="#fbefff" stroke="#c297ff" stroke-width="1.3"/>
+<text x="270.0" y="76.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">2  Tokenizer</text>
+<text x="270.0" y="93.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">learn a vocabulary</text>
+<text x="270.0" y="109.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">of 16,000 pieces</text>
+<line x1="270" y1="128" x2="270" y2="168" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="194" y="170" width="152" height="40" rx="7" fill="#ffffff" stroke="#afb8c1" stroke-width="1.3"/>
+<text x="270.0" y="188.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">tokenizer.json</text>
+<text x="270" y="232" text-anchor="middle" font-size="11" font-weight="400" fill="#57606a" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">models/</text>
+<path d="M346,190 L355,190 L355,86 L363,86" fill="none" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="364" y="44" width="152" height="84" rx="7" fill="#fff8c5" stroke="#d4a72c" stroke-width="1.3"/>
+<text x="440.0" y="76.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">3  Encode</text>
+<text x="440.0" y="93.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">turn the text</text>
+<text x="440.0" y="109.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">into token ids</text>
+<line x1="440" y1="128" x2="440" y2="168" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="364" y="170" width="152" height="40" rx="7" fill="#ffffff" stroke="#afb8c1" stroke-width="1.3"/>
+<text x="440.0" y="188.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">{train,val}.bin</text>
+<text x="440" y="232" text-anchor="middle" font-size="11" font-weight="400" fill="#57606a" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">data/tokenized_…/</text>
+<path d="M516,190 L525,190 L525,86 L533,86" fill="none" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="534" y="44" width="152" height="84" rx="7" fill="#ddf4ff" stroke="#54aeff" stroke-width="1.3"/>
+<text x="610.0" y="76.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">4  Train</text>
+<text x="610.0" y="93.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">learn to predict</text>
+<text x="610.0" y="109.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">the next token</text>
+<line x1="610" y1="128" x2="610" y2="168" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="534" y="170" width="152" height="40" rx="7" fill="#ffffff" stroke="#afb8c1" stroke-width="1.3"/>
+<text x="610.0" y="188.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">best_model.pth</text>
+<text x="610" y="232" text-anchor="middle" font-size="11" font-weight="400" fill="#57606a" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">autocomplete_model/</text>
+<path d="M686,190 L695,190 L695,86 L703,86" fill="none" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="704" y="44" width="152" height="84" rx="7" fill="#dafbe1" stroke="#4ac26b" stroke-width="1.3"/>
+<text x="780.0" y="76.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">5  Serve</text>
+<text x="780.0" y="93.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">complete what</text>
+<text x="780.0" y="109.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">you type</text>
+<line x1="780" y1="128" x2="780" y2="168" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="704" y="170" width="152" height="40" rx="7" fill="#ffffff" stroke="#afb8c1" stroke-width="1.3"/>
+<text x="780.0" y="188.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">127.0.0.1:8765</text>
+<text x="780" y="232" text-anchor="middle" font-size="11" font-weight="400" fill="#57606a" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">your browser</text>
+<text x="440" y="28" text-anchor="middle" font-size="12.5" font-weight="400" fill="#57606a">Each step reads what the one before it wrote</text>
+</svg>

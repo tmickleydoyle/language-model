@@ -103,8 +103,13 @@ def generate_samples(
         if tokenizer.EOS_TOKEN_ID in generated:
             generated = generated[: generated.index(tokenizer.EOS_TOKEN_ID)]
 
-        logger.info(f'  Prompt: "{tokenizer.decode(prompt, skip_special_tokens=True)}"')
-        logger.info(f"  -> {tokenizer.decode(generated, skip_special_tokens=True)}")
+        # One line each, whatever the text contains
+        shown = [
+            " ".join(tokenizer.decode(ids, skip_special_tokens=True).split())
+            for ids in (prompt, generated)
+        ]
+        logger.info(f'  Prompt: "{shown[0]}"')
+        logger.info(f"  -> {shown[1]}")
     model.train(was_training)
 
 
