@@ -7,15 +7,15 @@ import numpy as np
 import pytest
 import torch
 
-from src.config import Config
-from src.data.token_dataset import (
+from language_model.config import Config
+from language_model.data.token_dataset import (
     TokenDataset,
     TokenFileWriter,
     token_dtype,
     write_meta,
 )
-from src.training import lm_trainer, muon
-from src.training.lm_trainer import (
+from language_model.training import lm_trainer, muon
+from language_model.training.lm_trainer import (
     TrainConfig,
     archive_incompatible_best_model,
     cosine_lr,
@@ -158,7 +158,7 @@ class TestMuonBatching:
 
         batched = muon.newtonschulz5(matrices)
 
-        for matrix, result in zip(matrices, batched):
+        for matrix, result in zip(matrices, batched, strict=False):
             assert torch.allclose(muon.newtonschulz5(matrix), result, atol=1e-5)
         # Singular values are pushed towards 1
         assert torch.linalg.svdvals(batched).mean().item() == pytest.approx(
@@ -182,7 +182,7 @@ class TestMuonBatching:
                 optimizer.zero_grad()
             results.append([layer.weight.detach().clone() for layer in layers])
 
-        for whole, split in zip(*results):
+        for whole, split in zip(*results, strict=False):
             assert torch.allclose(whole, split, atol=1e-6)
 
 
@@ -241,6 +241,45 @@ class TestTrain:
         summary = train(model_config(), train_config(data_dir, output_dir, max_steps=6))
 
         assert [entry["step"] for entry in summary["history"]] == [3, 6]
+
+    def test_a_run_is_not_resumed_on_other_data(self, data_dir, tmp_path):
+        output_dir = tmp_path / "run"
+        train(model_config(), train_config(data_dir, output_dir, max_steps=3))
+
+        longer = list(range(VOCAB)) * 41
+        write_split(data_dir, "train", longer)
+        write_meta(data_dir, VOCAB, {"train": len(longer), "val": VOCAB * 8})
+
+        with pytest.raises(ValueError, match="other data"):
+            train(model_config(), train_config(data_dir, output_dir, max_steps=6))
+
+    def test_checkpoints_record_their_data_and_tokenizer(self, data_dir, tmp_path):
+        write_meta(data_dir, VOCAB, {"train": VOCAB * 40, "val": VOCAB * 8}, "abc123")
+        output_dir = tmp_path / "run"
+        train(model_config(), train_config(data_dir, output_dir, max_steps=3))
+
+        checkpoint = torch.load(output_dir / "best_model.pth", weights_only=False)
+
+        assert TokenDataset(data_dir, "train", BLOCK).tokenizer_fingerprint == "abc123"
+        assert checkpoint["tokenizer"] == "abc123"
+        assert checkpoint["data_tokens"] == {"train": VOCAB * 40, "val": VOCAB * 8}
+
+    def test_weights_from_another_tokenizer_are_refused(self, data_dir, tmp_path):
+        counts = {"train": VOCAB * 40, "val": VOCAB * 8}
+        write_meta(data_dir, VOCAB, counts, "first")
+        first_dir = tmp_path / "first"
+        train(model_config(), train_config(data_dir, first_dir, max_steps=3))
+
+        write_meta(data_dir, VOCAB, counts, "second")
+
+        with pytest.raises(ValueError, match="different tokenizer"):
+            train(
+                model_config(),
+                train_config(data_dir, tmp_path / "second", max_steps=3),
+                init_from=str(first_dir / "best_model.pth"),
+            )
+        with pytest.raises(ValueError, match="different tokenizer"):
+            train(model_config(), train_config(data_dir, first_dir, max_steps=6))
 
     def test_init_from_starts_a_fresh_run_with_the_given_weights(
         self, data_dir, tmp_path

@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Evaluate the autocomplete model on 25 unseen prompts.
 
-Generates completions from hand-crafted prompts that were never part of the
-training data (ethanker/agentic_coding_dataset, nvidia/OpenCodeInstruct).
-Results are printed and saved to JSON for qualitative review.
+Generates completions for hand-written coding prompts that are in none of the
+training sets, prints them and saves them as JSON next to the model.
+
+Usage:
+  python scripts/eval_autocomplete_unseen.py --model-dir autocomplete_model_small \
+      --tokenizer models/tokenizer_small
 """
 
+import argparse
 import json
 import logging
 import sys
@@ -13,12 +17,13 @@ from pathlib import Path
 
 import torch
 
-PROJECT_ROOT = Path(__file__).parent.parent
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.config import Config  # noqa: E402
-from src.model.gpt import ModernGPTLanguageModel  # noqa: E402
-from src.tokenizer_hf import HFTokenizer  # noqa: E402
+from language_model.config import Config
+from language_model.model.gpt import GPTLanguageModel
+from language_model.tokenizer_hf import HFTokenizer
+from scripts.paths import AUTOCOMPLETE_TOKENIZER
 
 logging.basicConfig(
     level=logging.INFO,
@@ -26,7 +31,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-TOKENIZER_PATH = PROJECT_ROOT / "models" / "tokenizer_autocomplete"
+TOKENIZER_PATH = AUTOCOMPLETE_TOKENIZER
 MODEL_DIR = PROJECT_ROOT / "autocomplete_model"
 
 UNSEEN_PROMPTS = [
@@ -92,40 +97,40 @@ def generate_completion(
     return tokenizer.decode(generated, skip_special_tokens=True)
 
 
-def detect_device() -> str:
-    """Auto-detect the best available compute device."""
-    if torch.cuda.is_available():
-        return "cuda"
-    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-        return "mps"
-    return "cpu"
-
-
 def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Complete 25 prompts the autocomplete model has not seen"
+    )
+    parser.add_argument("--model-dir", type=Path, default=MODEL_DIR)
+    parser.add_argument("--tokenizer", type=Path, default=TOKENIZER_PATH)
+    parser.add_argument("--device", default="cpu", help="cpu, cuda or mps")
+    args = parser.parse_args()
+
     logger.info("=" * 60)
     logger.info("Unseen-Prompt Evaluation (25 novel prompts)")
     logger.info("=" * 60)
 
-    checkpoint_path = MODEL_DIR / "best_model.pth"
+    checkpoint_path = args.model_dir / "best_model.pth"
     if not checkpoint_path.exists():
         logger.error("Checkpoint not found at %s", checkpoint_path)
         logger.error("Train the model first with train_autocomplete.py")
         sys.exit(1)
 
-    device = detect_device()
+    device = args.device
     logger.info("Device: %s", device)
 
-    tokenizer = HFTokenizer(str(TOKENIZER_PATH))
+    tokenizer = HFTokenizer(str(args.tokenizer))
     logger.info("Vocab size: %d", tokenizer.vocab_size)
 
     logger.info("Loading model from %s...", checkpoint_path)
     checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)
+    tokenizer.check_fingerprint(checkpoint.get("tokenizer"), str(checkpoint_path))
 
     config = Config.from_dict(checkpoint["config"])
     config.seed_everything()
     config.device = device
 
-    model = ModernGPTLanguageModel(config)
+    model = GPTLanguageModel(config)
     model.load_state_dict(checkpoint["model_state_dict"])
     model = model.to(device)
     model.eval()
@@ -144,7 +149,7 @@ def main() -> None:
         logger.info("     -> %s", completion)
         results.append({"prompt": prompt, "completion": completion})
 
-    output_path = MODEL_DIR / "unseen_eval_results.json"
+    output_path = args.model_dir / "unseen_eval_results.json"
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with open(output_path, "w") as f:
         json.dump(results, f, indent=2)

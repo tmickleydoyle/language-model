@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="430" viewBox="0 0 880 430" role="img" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title>The feed-forward layer. Dense rungs use one SwiGLU: two projections, one gating the other, then a projection back. The 200B and 2T rungs route every token to a few of many SwiGLU experts.</title>
+<defs><marker id="arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0,0.5 L8.5,4.5 L0,8.5 z" fill="#57606a"/></marker></defs>
+<rect x="0.5" y="0.5" width="879" height="429" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+<rect x="20" y="44" width="330" height="366" rx="9" fill="#fcfcfd" stroke="#d0d7de"/>
+<text x="185" y="30" text-anchor="middle" font-size="13.5" font-weight="600" fill="#1f2328">SwiGLU (2M to 20B)</text>
+<rect x="110" y="62" width="150" height="38" rx="7" fill="#f6f8fa" stroke="#afb8c1" stroke-width="1.3"/>
+<text x="185.0" y="86.25" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1f2328">token vector</text>
+<path d="M185,100 L185,116 L105,116 L105,134" fill="none" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<path d="M185,100 L185,116 L265,116 L265,134" fill="none" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="40" y="136" width="130" height="50" rx="7" fill="#dafbe1" stroke="#4ac26b" stroke-width="1.3"/>
+<text x="105.0" y="159.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">gate_proj</text>
+<text x="105.0" y="176.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">then SiLU</text>
+<rect x="200" y="136" width="130" height="50" rx="7" fill="#dafbe1" stroke="#4ac26b" stroke-width="1.3"/>
+<text x="265.0" y="159.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">up_proj</text>
+<text x="265.0" y="176.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">n_embd → ffn_dim</text>
+<path d="M105,186 L105,222 L171,222" fill="none" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<path d="M265,186 L265,222 L199,222" fill="none" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<circle cx="185" cy="222" r="13" fill="#ffffff" stroke="#57606a" stroke-width="1.5"/>
+<text x="185" y="227" text-anchor="middle" font-size="16" font-weight="400" fill="#57606a">×</text>
+<line x1="185" y1="235" x2="185" y2="262" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="110" y="264" width="150" height="50" rx="7" fill="#dafbe1" stroke="#4ac26b" stroke-width="1.3"/>
+<text x="185.0" y="287.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">down_proj</text>
+<text x="185.0" y="304.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">ffn_dim → n_embd</text>
+<line x1="185" y1="314" x2="185" y2="344" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="185" y="362" text-anchor="middle" font-size="12" font-weight="400" fill="#57606a">added to the residual stream</text>
+<text x="185" y="392" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">ffn_dim ≈ 8/3 × n_embd</text>
+<rect x="372" y="44" width="488" height="366" rx="9" fill="#fcfcfd" stroke="#d0d7de"/>
+<text x="616" y="30" text-anchor="middle" font-size="13.5" font-weight="600" fill="#1f2328">Mixture of experts (200B and 2T)</text>
+<rect x="541" y="62" width="150" height="38" rx="7" fill="#f6f8fa" stroke="#afb8c1" stroke-width="1.3"/>
+<text x="616.0" y="86.25" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1f2328">token vector</text>
+<line x1="616" y1="100" x2="616" y2="124" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="516" y="126" width="200" height="50" rx="7" fill="#fff8c5" stroke="#d4a72c" stroke-width="1.3"/>
+<text x="616.0" y="149.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">Router</text>
+<text x="616.0" y="166.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">a score for every expert</text>
+<rect x="398" y="226" width="46" height="54" rx="6" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2"/>
+<text x="421" y="250" text-anchor="middle" font-size="9.5" font-weight="400" fill="#8c959f">SwiGLU</text>
+<text x="421" y="266" text-anchor="middle" font-size="11" font-weight="400" fill="#8c959f">1</text>
+<rect x="454" y="226" width="46" height="54" rx="6" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2"/>
+<text x="477" y="250" text-anchor="middle" font-size="9.5" font-weight="400" fill="#8c959f">SwiGLU</text>
+<text x="477" y="266" text-anchor="middle" font-size="11" font-weight="400" fill="#8c959f">2</text>
+<rect x="510" y="226" width="46" height="54" rx="6" fill="#dafbe1" stroke="#4ac26b" stroke-width="1.6"/>
+<text x="533" y="250" text-anchor="middle" font-size="9.5" font-weight="600" fill="#1f2328">SwiGLU</text>
+<text x="533" y="266" text-anchor="middle" font-size="11" font-weight="400" fill="#1f2328">3</text>
+<path d="M616,176 L616,200 L533,200 L533,224" fill="none" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<path d="M533,280 L533,306 L616,306 L616,322" fill="none" stroke="#57606a" stroke-width="1.5"/>
+<rect x="566" y="226" width="46" height="54" rx="6" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2"/>
+<text x="589" y="250" text-anchor="middle" font-size="9.5" font-weight="400" fill="#8c959f">SwiGLU</text>
+<text x="589" y="266" text-anchor="middle" font-size="11" font-weight="400" fill="#8c959f">4</text>
+<rect x="622" y="226" width="46" height="54" rx="6" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2"/>
+<text x="645" y="250" text-anchor="middle" font-size="9.5" font-weight="400" fill="#8c959f">SwiGLU</text>
+<text x="645" y="266" text-anchor="middle" font-size="11" font-weight="400" fill="#8c959f">5</text>
+<rect x="678" y="226" width="46" height="54" rx="6" fill="#dafbe1" stroke="#4ac26b" stroke-width="1.6"/>
+<text x="701" y="250" text-anchor="middle" font-size="9.5" font-weight="600" fill="#1f2328">SwiGLU</text>
+<text x="701" y="266" text-anchor="middle" font-size="11" font-weight="400" fill="#1f2328">6</text>
+<path d="M616,176 L616,200 L701,200 L701,224" fill="none" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<path d="M701,280 L701,306 L616,306 L616,322" fill="none" stroke="#57606a" stroke-width="1.5"/>
+<rect x="734" y="226" width="46" height="54" rx="6" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2"/>
+<text x="757" y="250" text-anchor="middle" font-size="9.5" font-weight="400" fill="#8c959f">SwiGLU</text>
+<text x="757" y="266" text-anchor="middle" font-size="11" font-weight="400" fill="#8c959f">7</text>
+<rect x="790" y="226" width="46" height="54" rx="6" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2"/>
+<text x="813" y="250" text-anchor="middle" font-size="9.5" font-weight="400" fill="#8c959f">SwiGLU</text>
+<text x="813" y="266" text-anchor="middle" font-size="11" font-weight="400" fill="#8c959f">8</text>
+<text x="830" y="206" text-anchor="end" font-size="11.5" font-weight="400" fill="#57606a">top-k</text>
+<line x1="616" y1="306" x2="616" y2="322" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="516" y="324" width="200" height="44" rx="7" fill="#dafbe1" stroke="#4ac26b" stroke-width="1.3"/>
+<text x="616.0" y="344.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">Weighted sum</text>
+<text x="616.0" y="361.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">by the router&#x27;s scores</text>
+<text x="616" y="392" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">a token runs 2 of 32 experts (200B) or 8 of 128 (2T)</text>
+</svg>

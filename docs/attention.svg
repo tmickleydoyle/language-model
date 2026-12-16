@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="600" viewBox="0 0 880 600" role="img" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title>Grouped-query attention: queries, keys and values are projected from the input, queries and keys are normalised and rotated by position, each key/value head serves a group of query heads, and attention is causal.</title>
+<defs><marker id="arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0,0.5 L8.5,4.5 L0,8.5 z" fill="#57606a"/></marker></defs>
+<rect x="0.5" y="0.5" width="879" height="599" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+<rect x="340" y="24" width="200" height="44" rx="7" fill="#f6f8fa" stroke="#afb8c1" stroke-width="1.3"/>
+<text x="440.0" y="44.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">Block input</text>
+<text x="440.0" y="61.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">(batch, sequence, n_embd)</text>
+<text x="24" y="40" text-anchor="start" font-size="11.5" font-weight="400" fill="#57606a">Drawn for the 20M rung:</text>
+<text x="24" y="56" text-anchor="start" font-size="11.5" font-weight="400" fill="#57606a">n_embd 384, 6 query heads, 2 key/value heads</text>
+<path d="M440,68 L440,86 L150,86 L150,106" fill="none" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="45" y="108" width="210" height="50" rx="7" fill="#ddf4ff" stroke="#54aeff" stroke-width="1.3"/>
+<text x="150.0" y="131.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">q_proj</text>
+<text x="150.0" y="148.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">6 query heads, 64 wide each</text>
+<path d="M440,68 L440,86 L440,86 L440,106" fill="none" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="335" y="108" width="210" height="50" rx="7" fill="#ddf4ff" stroke="#54aeff" stroke-width="1.3"/>
+<text x="440.0" y="131.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">k_proj</text>
+<text x="440.0" y="148.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">2 key heads, 64 wide each</text>
+<path d="M440,68 L440,86 L730,86 L730,106" fill="none" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="625" y="108" width="210" height="50" rx="7" fill="#ddf4ff" stroke="#54aeff" stroke-width="1.3"/>
+<text x="730.0" y="131.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">v_proj</text>
+<text x="730.0" y="148.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">2 value heads, 64 wide each</text>
+<line x1="150" y1="158" x2="150" y2="182" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="45" y="184" width="210" height="50" rx="7" fill="#fff8c5" stroke="#d4a72c" stroke-width="1.3"/>
+<text x="150.0" y="207.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">RMSNorm</text>
+<text x="150.0" y="224.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">rescale each vector, learned gain</text>
+<line x1="150" y1="234" x2="150" y2="258" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="45" y="260" width="210" height="50" rx="7" fill="#fbefff" stroke="#c297ff" stroke-width="1.3"/>
+<text x="150.0" y="283.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">Rotary position</text>
+<text x="150.0" y="300.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">rotate by the token&#x27;s position</text>
+<line x1="150" y1="310" x2="150" y2="344" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<line x1="440" y1="158" x2="440" y2="182" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="335" y="184" width="210" height="50" rx="7" fill="#fff8c5" stroke="#d4a72c" stroke-width="1.3"/>
+<text x="440.0" y="207.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">RMSNorm</text>
+<text x="440.0" y="224.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">rescale each vector, learned gain</text>
+<line x1="440" y1="234" x2="440" y2="258" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="335" y="260" width="210" height="50" rx="7" fill="#fbefff" stroke="#c297ff" stroke-width="1.3"/>
+<text x="440.0" y="283.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">Rotary position</text>
+<text x="440.0" y="300.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">rotate by the token&#x27;s position</text>
+<line x1="440" y1="310" x2="440" y2="344" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<line x1="730" y1="158" x2="730" y2="344" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="57.0" y="346" width="26" height="26" rx="5" fill="#0969da" opacity="0.88"/>
+<text x="70.0" y="364" text-anchor="middle" font-size="11" font-weight="600" fill="#ffffff">q1</text>
+<rect x="89.0" y="346" width="26" height="26" rx="5" fill="#0969da" opacity="0.88"/>
+<text x="102.0" y="364" text-anchor="middle" font-size="11" font-weight="600" fill="#ffffff">q2</text>
+<rect x="121.0" y="346" width="26" height="26" rx="5" fill="#0969da" opacity="0.88"/>
+<text x="134.0" y="364" text-anchor="middle" font-size="11" font-weight="600" fill="#ffffff">q3</text>
+<rect x="153.0" y="346" width="26" height="26" rx="5" fill="#bf3989" opacity="0.88"/>
+<text x="166.0" y="364" text-anchor="middle" font-size="11" font-weight="600" fill="#ffffff">q4</text>
+<rect x="185.0" y="346" width="26" height="26" rx="5" fill="#bf3989" opacity="0.88"/>
+<text x="198.0" y="364" text-anchor="middle" font-size="11" font-weight="600" fill="#ffffff">q5</text>
+<rect x="217.0" y="346" width="26" height="26" rx="5" fill="#bf3989" opacity="0.88"/>
+<text x="230.0" y="364" text-anchor="middle" font-size="11" font-weight="600" fill="#ffffff">q6</text>
+<rect x="411.0" y="346" width="26" height="26" rx="5" fill="#0969da" opacity="0.88"/>
+<text x="424.0" y="364" text-anchor="middle" font-size="11" font-weight="600" fill="#ffffff">k1</text>
+<rect x="443.0" y="346" width="26" height="26" rx="5" fill="#bf3989" opacity="0.88"/>
+<text x="456.0" y="364" text-anchor="middle" font-size="11" font-weight="600" fill="#ffffff">k2</text>
+<rect x="701.0" y="346" width="26" height="26" rx="5" fill="#0969da" opacity="0.88"/>
+<text x="714.0" y="364" text-anchor="middle" font-size="11" font-weight="600" fill="#ffffff">v1</text>
+<rect x="733.0" y="346" width="26" height="26" rx="5" fill="#bf3989" opacity="0.88"/>
+<text x="746.0" y="364" text-anchor="middle" font-size="11" font-weight="600" fill="#ffffff">v2</text>
+<text x="150" y="392" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">two groups of three</text>
+<text x="440" y="392" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">one per group</text>
+<text x="730" y="392" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">one per group</text>
+<text x="440" y="418" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1f2328">q1–q3 read k1 and v1;  q4–q6 read k2 and v2</text>
+<path d="M150,428 L150,440 L440,440 L440,456" fill="none" stroke="#57606a" stroke-width="1.5"/>
+<path d="M440,428 L440,440 L440,440 L440,456" fill="none" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<path d="M730,428 L730,440 L440,440 L440,456" fill="none" stroke="#57606a" stroke-width="1.5"/>
+<rect x="240" y="458" width="400" height="56" rx="7" fill="#ddf4ff" stroke="#54aeff" stroke-width="1.3"/>
+<text x="440.0" y="484.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">Scaled dot-product attention</text>
+<text x="440.0" y="501.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">each token attends to itself and the tokens before it</text>
+<line x1="440" y1="514" x2="440" y2="536" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="340" y="538" width="200" height="44" rx="7" fill="#ddf4ff" stroke="#54aeff" stroke-width="1.3"/>
+<text x="440.0" y="558.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">o_proj</text>
+<text x="440.0" y="575.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">back to n_embd, then added</text>
+<rect x="662" y="468" width="200" height="110" rx="7" fill="#ffffff" stroke="#afb8c1" stroke-width="1.3"/>
+<text x="762.0" y="496.25" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1f2328">During generation</text>
+<text x="762.0" y="513.25" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">the rotated keys and the</text>
+<text x="762.0" y="529.25" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">values of earlier tokens are</text>
+<text x="762.0" y="545.25" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">kept, so a new token costs</text>
+<text x="762.0" y="561.25" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">one position, not the sequence</text>
+</svg>

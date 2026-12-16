@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Download and prepare coding prompts for autocomplete training.
+"""Download and prepare the full corpus of coding prompts.
 
 Sources:
-1. Modotte/CodeX-7M-Non-Thinking — coding prompts (capped at 1.5M, streamed)
-2. Supplemental curated datasets (MBPP, HumanEval, CodeSearchNet, etc.)
+1. Modotte/CodeX-7M-Non-Thinking: about 7M coding prompts, streamed
+2. Smaller curated datasets: an agentic coding set, MBPP, HumanEval,
+   CodeSearchNet docstrings and competitive-programming problem statements
 
-Target: ~2M prompts after filtering and deduplication.
+About 7.4M prompts and 1.06B tokens after cleaning and deduplication. This is
+a long download; download_small_data.py builds a 130K-prompt corpus from the
+same sources in minutes.
 
-Outputs deduplicated, cleaned text to data/autocomplete/train.jsonl and val.jsonl (90/10).
+Output: data/autocomplete/train.jsonl and val.jsonl (90/10)
 """
 
 import argparse
@@ -16,13 +19,11 @@ import json
 import logging
 import random
 import re
-import sys
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).parent.parent
-sys.path.insert(0, str(PROJECT_ROOT))
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
-from datasets import load_dataset  # noqa: E402
+from datasets import load_dataset
 
 logging.basicConfig(
     level=logging.INFO,
@@ -39,17 +40,13 @@ OUTPUT_DIR = PROJECT_ROOT / "data" / "autocomplete"
 CACHE_DIR = OUTPUT_DIR / "cache"
 VAL_RATIO = 0.10
 RANDOM_SEED = 42
-# Raised for the token-packing run: the goal is maximum unique tokens, so the
-# cap is now a safety rail rather than a budget (previously 2M, which was
-# actually binding and threw away real data).
+# A safety rail, not a budget: the sources add up to well under this
 MAX_PROMPTS = 20_000_000
-CODEX_7M_LIMIT = 7_000_000  # full source; was 1.5M of ~7M rows
+CODEX_7M_LIMIT = 7_000_000  # the whole source
 
 # Text validation thresholds
 MIN_LENGTH = 10
-# Was 1500, which dropped 2.4% of prompts -- and the longest, most token-dense
-# ones. 4000 chars is ~1000 tokens, still well under the 2046-token cap that
-# pretokenize_autocomplete.py applies.
+# About 1000 tokens, well under the cap pretokenize_autocomplete.py applies
 MAX_CHAR_LENGTH = 4000
 MIN_ASCII_RATIO = 0.85
 
@@ -229,9 +226,7 @@ def load_humaneval() -> list[str]:
     for row in ds:
         value = row.get("prompt", "")
         if isinstance(value, str) and len(value.strip()) > MIN_LENGTH:
-            # Extract just the docstring content if present
-            stripped = value.strip()
-            texts.append(stripped)
+            texts.append(value.strip())
 
     logger.info(f"  Extracted {len(texts):,} texts from HumanEval")
     return texts
@@ -264,10 +259,8 @@ def strip_annotations(text: str) -> str:
 def load_code_search_net() -> list[str]:
     """Load CodeSearchNet function docstrings across all six languages.
 
-    Previously python-only. The other five roughly quintuple the yield and widen
-    programming-language coverage, which is the kind of breadth this corpus is
-    otherwise thin on -- but PHP and Java docblocks are annotation-dense, so the
-    prose description is kept and the annotation tail discarded.
+    PHP and Java docblocks are annotation-dense, so the prose description is
+    kept and the annotation tail discarded.
     """
     languages = ["python", "java", "go", "javascript", "php", "ruby"]
     texts: list[str] = []
@@ -306,7 +299,7 @@ def load_difficulty_seed_code() -> list[str]:
     """Load problem statements from base_get_difficulty_seed_code.
 
     Extracts the ``problem`` column (all difficulty levels) and truncates to
-    MAX_CHAR_LENGTH so it fits the existing model's constraints.
+    MAX_CHAR_LENGTH.
     """
     logger.info("Loading mlfoundations-dev/base_get_difficulty_seed_code...")
     try:
@@ -347,7 +340,7 @@ def log_dataset_summary(texts: list[str], label: str) -> None:
 
 
 def main(dry_run: bool = False) -> None:
-    """Download, quality-filter, clean, deduplicate, and split datasets."""
+    """Download, clean, filter, deduplicate, and split datasets."""
     mode = "DRY RUN — stats only" if dry_run else "Full Run"
     logger.info("=" * 60)
     logger.info(f"Autocomplete Dataset Download & Preparation ({mode})")
@@ -391,12 +384,8 @@ def main(dry_run: bool = False) -> None:
     all_texts = deduplicate(all_texts)
     logger.info(f"After deduplication: {len(all_texts):,}")
 
-    # Shuffle BEFORE capping. Sources are appended in fixed order, so slicing an
-    # ordered list drops whole tail sources: a previous run capped 2,227,462 ->
-    # 2,000,000 and silently discarded 227,462 prompts, every one of them from
-    # difficulty_seed_code (the last source appended, and the one with the
-    # longest problem statements). Shuffling first makes the cap a uniform
-    # sample across sources instead.
+    # Shuffle before capping: sources are appended in a fixed order, so capping
+    # an unshuffled list would drop whole sources from the tail.
     random.shuffle(all_texts)
 
     # Cap total prompts
@@ -458,7 +447,7 @@ def main(dry_run: bool = False) -> None:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Download and prepare quality-filtered autocomplete training data."
+        description="Download and prepare the full corpus of coding prompts."
     )
     parser.add_argument(
         "--dry-run",

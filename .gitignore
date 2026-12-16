@@ -1,124 +1,41 @@
 # Python
 __pycache__/
 *.py[cod]
-*$py.class
-*.so
-.Python
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
 *.egg-info/
-.installed.cfg
-*.egg
-
-# Virtual Environment
+build/
+dist/
+.venv/
 venv/
-env/
-ENV/
 .env
-.venv
-env.bak/
-venv.bak/
 
-# IDE
+# Tools
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.benchmarks/
+.coverage
+htmlcov/
+.ipynb_checkpoints/
+
+# Editors and OS
+.DS_Store
 .idea/
 .vscode/
 *.swp
-*.swo
-.DS_Store
 
-# Project specific
-model.pth
-*.encoder
-*.decoder
-input.txt
-encoder.txt
-decoder.txt
-
-# Training data (root-level only, not src/data/)
+# Everything the scripts produce: data, tokenizers, checkpoints, exports, logs
 /data/
-
-# ONNX exports (too large for GitHub)
-*.onnx
-
-# Checkpoints and models
-checkpoints/
-*_checkpoints/
-production_model/
-production_fine_tuned*/
-better_checkpoints/
-debug_checkpoints/
-fine_tuned_checkpoints/
-fine_tuned_working_model/
-robust_checkpoints/
-simple_checkpoints/
+/models/
+/*_model/
+/*_model_*/
+!/language_model/
+/onnx_export*/
 *.pth
-tokenizer.json
-
-# Trained models
-prose_model_*/
-test_model*/
-tokenizers/
-models/
-muon_model_*/
-logic_model/
-instruct_model/
-
-# Jupyter Notebook
-.ipynb_checkpoints
-
-# Distribution / packaging
-.Python
-env/
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-*.egg-info/
-.installed.cfg
-*.egg
-
-# Unit test / coverage reports
-htmlcov/
-.tox/
-.coverage
-.coverage.*
-.cache
-nosetests.xml
-coverage.xml
-*.cover
-.hypothesis/
-
-# Logs
+*.onnx
 *.log
-logs/ 
-.aider*
+*.bak
 
-# Temporary files
-*.tmp
-*.temp
-qa_output.txt
-training.log
-
-# Archive (deprecated scripts)
-archive/
-
-# Files
+# Local notes and tools
 CLAUDE.md
+.claude/
+.aider*

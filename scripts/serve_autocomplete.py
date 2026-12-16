@@ -9,16 +9,20 @@ model is fine-tuned on the most recent ones (see RecentLearner), so patterns
 you just typed show up in later suggestions, also in different wording.
 
 Usage:
-  python scripts/serve_autocomplete.py --checkpoint autocomplete_model_small/best_model.pth
+  python scripts/serve_autocomplete.py
+  python scripts/serve_autocomplete.py --checkpoint autocomplete_model_small/best_model.pth \
+      --tokenizer models/tokenizer_small
   # then open http://127.0.0.1:8765
 """
 
 import argparse
 import copy
+import ipaddress
 import json
 import logging
 import math
 import os
+import re
 import sys
 import threading
 import time
@@ -29,12 +33,13 @@ from typing import Any, Dict, List, Optional, Tuple
 import torch
 import torch.nn.functional as F
 
-PROJECT_ROOT = Path(__file__).parent.parent
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.config import Config  # noqa: E402
-from src.model.gpt import ModernGPTLanguageModel  # noqa: E402
-from src.tokenizer_hf import HFTokenizer  # noqa: E402
+from language_model.config import Config
+from language_model.model.gpt import GPTLanguageModel
+from language_model.tokenizer_hf import HFTokenizer
+from scripts.paths import AUTOCOMPLETE_TOKENIZER
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
@@ -42,7 +47,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # Must be the tokenizer the model was trained with (see pretokenize_autocomplete.py).
-TOKENIZER_PATH = PROJECT_ROOT / "models" / "tokenizer_autocomplete_16k"
+TOKENIZER_PATH = AUTOCOMPLETE_TOKENIZER
 DEFAULT_CHECKPOINT = PROJECT_ROOT / "autocomplete_model" / "best_model.pth"
 UI_FILE = PROJECT_ROOT / "ui" / "autocomplete.html"
 # Under data/, which is gitignored: typed prompts are private.
@@ -52,6 +57,12 @@ MAX_TEXT_CHARS = 20_000
 MAX_NEW_TOKENS = 64
 MAX_TEMPERATURE = 2.0
 MAX_BODY_BYTES = 1_000_000
+# Most tokens of typed text after the last space (a half-typed word, an
+# identifier, a path) that the model is asked to spell out and continue.
+# Longer unbroken runs get no suggestion.
+MAX_HEALING_TOKENS = 64
+# A Host header: a name or address, or a bracketed IPv6 address, and a port
+HOST_HEADER = re.compile(r"^(?:\[([0-9A-Fa-f:.]+)\]|([^\[\]:/@\s]+))(?::\d+)?$")
 SENT_SHOWN = 20  # sent prompts listed by /info for the page to display
 
 
@@ -115,7 +126,7 @@ class Completer:
     """A loaded model and its tokenizer."""
 
     def __init__(
-        self, model: ModernGPTLanguageModel, tokenizer: Any, info: Dict[str, Any]
+        self, model: GPTLanguageModel, tokenizer: Any, info: Dict[str, Any]
     ) -> None:
         self.model = model.eval()
         self.tokenizer = tokenizer
@@ -137,13 +148,14 @@ class Completer:
         config.device = device
 
         tokenizer = HFTokenizer(str(tokenizer_path))
+        tokenizer.check_fingerprint(checkpoint.get("tokenizer"), str(checkpoint_path))
         if tokenizer.vocab_size != config.vocab_size:
             raise ValueError(
                 f"Tokenizer has {tokenizer.vocab_size} tokens but the model was "
                 f"trained with {config.vocab_size}"
             )
 
-        model = ModernGPTLanguageModel(config).to(device)
+        model = GPTLanguageModel(config).to(device)
         model.load_state_dict(checkpoint["model_state_dict"])
 
         val_loss = checkpoint.get("best_val_loss")
@@ -182,6 +194,9 @@ class Completer:
         """
         context, required = split_typed_text(text)
         healing_tokens = len(self.tokenizer.encode(required)) if required else 0
+        if healing_tokens > MAX_HEALING_TOKENS:
+            # Too long an unbroken run (a long URL, a hash) to finish.
+            return {"completion": "", "tokens": 0, "ms": 0.0, "confidence": None}
         total_new_tokens = max_new_tokens + healing_tokens
 
         block_size = self.model.config.block_size
@@ -420,7 +435,7 @@ class RecentLearner:
             targets[row, : len(sequence) - 1] = torch.tensor(sequence[1:])
         return inputs, targets
 
-    def _drift(self, model: ModernGPTLanguageModel) -> torch.Tensor:
+    def _drift(self, model: GPTLanguageModel) -> torch.Tensor:
         """How far the copy's predictions on the anchor text are from the original's."""
         logits, _ = model(self._anchor[:, :-1])
         divergence = F.kl_div(
@@ -516,6 +531,28 @@ def make_handler(learner: RecentLearner, sent: SentPrompts, ui_file: Path) -> ty
         }
 
     class Handler(BaseHTTPRequestHandler):
+        def _same_site(self) -> bool:
+            """Whether the request can only have come from this server's own page.
+
+            A page on another site can make the browser post here, which shows
+            up as a foreign Origin, or point a hostname of its own at this
+            machine to read the replies (DNS rebinding), which shows up as a
+            Host that is a name rather than an address. So the server answers
+            only to ``localhost`` and to IP addresses.
+            """
+            host = self.headers.get("Host", "")
+            parsed = HOST_HEADER.match(host)
+            if parsed is None:
+                return False
+            name = parsed.group(1) or parsed.group(2)
+            if name != "localhost":
+                try:
+                    ipaddress.ip_address(name)
+                except ValueError:
+                    return False
+            origin = self.headers.get("Origin")
+            return origin is None or origin in (f"http://{host}", f"https://{host}")
+
         def _send(self, status: int, body: bytes, content_type: str) -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
@@ -528,7 +565,9 @@ def make_handler(learner: RecentLearner, sent: SentPrompts, ui_file: Path) -> ty
             self._send(status, json.dumps(payload).encode("utf-8"), "application/json")
 
         def do_GET(self) -> None:
-            if self.path in ("/", "/index.html"):
+            if not self._same_site():
+                self._send_json(403, {"error": "forbidden"})
+            elif self.path in ("/", "/index.html"):
                 self._send(200, ui_file.read_bytes(), "text/html; charset=utf-8")
             elif self.path == "/info":
                 self._send_json(200, info())
@@ -542,6 +581,9 @@ def make_handler(learner: RecentLearner, sent: SentPrompts, ui_file: Path) -> ty
             return json.loads(self.rfile.read(length))
 
         def do_POST(self) -> None:
+            if not self._same_site():
+                self._send_json(403, {"error": "forbidden"})
+                return
             try:
                 if self.path == "/complete":
                     request = parse_request(self._read_json())

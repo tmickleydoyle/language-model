@@ -1,24 +1,81 @@
-[tool.black]
-line-length = 88
-target-version = ['py38']
-include = '\.pyi?$'
-extend-exclude = '''
-/(
-  # directories
-  \.eggs
-  | \.git
-  | \.hg
-  | \.mypy_cache
-  | \.tox
-  | \.venv
-  | build
-  | dist
-)/
-'''
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
 
-[tool.isort]
-profile = "black"
-multi_line_output = 3
-line_length = 88
-known_first_party = ["config", "model", "trainer", "dataset", "bpe", "utils"]
-known_third_party = ["torch", "pytest"]
+[project]
+name = "language-model"
+dynamic = ["version"]
+description = "A decoder-only transformer that scales from 2M to 2T parameters, with an autocomplete that learns from the prompts you send"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Thomas Mickley-Doyle" }]
+requires-python = ">=3.10"
+keywords = ["transformer", "language-model", "pytorch", "autocomplete", "muon"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "torch>=2.5",
+    "numpy>=1.24",
+    # 1.0 replaced the API this code uses (training, get_vocab)
+    "tokenizers>=0.15,<1",
+]
+
+[project.optional-dependencies]
+# Downloading the training data
+data = ["datasets>=2.14"]
+# Exporting models to ONNX
+onnx = ["onnx>=1.15", "onnxruntime>=1.17"]
+dev = ["pytest>=7.4", "ruff>=0.13", "mypy>=1.10"]
+
+[project.urls]
+Repository = "https://github.com/tmickleydoyle/language-model"
+
+[tool.setuptools.dynamic]
+version = { attr = "language_model.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["language_model*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B"]
+# The formatter wraps what can be wrapped; what is left is long strings.
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# Scripts and tests put the repository on sys.path before importing from it.
+"scripts/**" = ["E402"]
+"tests/**" = ["E402"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["language_model", "scripts"]
+
+[tool.mypy]
+python_version = "3.10"
+packages = ["language_model"]
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+strict_equality = true
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# tokenizers ships incomplete type information
+module = "tokenizers.*"
+follow_imports = "skip"

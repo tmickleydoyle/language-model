@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="640" viewBox="0 0 880 640" role="img" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title>The model: token ids go through an embedding, a stack of identical blocks, a final norm and an output projection that shares the embedding&#x27;s weights. One block is attention then feed-forward, each added back to the stream.</title>
+<defs><marker id="arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0,0.5 L8.5,4.5 L0,8.5 z" fill="#57606a"/></marker></defs>
+<rect x="0.5" y="0.5" width="879" height="639" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+<text x="160" y="30" text-anchor="middle" font-size="13.5" font-weight="600" fill="#1f2328">The whole model</text>
+<rect x="50" y="46" width="220" height="46" rx="7" fill="#f6f8fa" stroke="#afb8c1" stroke-width="1.3"/>
+<text x="160.0" y="67.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">Token ids</text>
+<text x="160.0" y="84.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">(batch, sequence)</text>
+<line x1="160" y1="92" x2="160" y2="116" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="50" y="118" width="220" height="56" rx="7" fill="#fbefff" stroke="#c297ff" stroke-width="1.3"/>
+<text x="160.0" y="144.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">Token embedding</text>
+<text x="160.0" y="161.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">one row of width n_embd per token</text>
+<line x1="160" y1="174" x2="160" y2="200" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="34" y="202" width="252" height="184" rx="9" fill="none" stroke="#57606a" stroke-width="1.3" stroke-dasharray="6 4"/>
+<text x="276" y="220" text-anchor="end" font-size="12" font-weight="600" fill="#57606a">× n_layer</text>
+<rect x="62" y="232" width="196" height="56" rx="7" fill="#ddf4ff" stroke="#54aeff" stroke-width="1.3"/>
+<text x="160.0" y="258.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">Attention</text>
+<text x="160.0" y="275.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">mixes information between tokens</text>
+<line x1="160" y1="288" x2="160" y2="308" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="62" y="310" width="196" height="56" rx="7" fill="#dafbe1" stroke="#4ac26b" stroke-width="1.3"/>
+<text x="160.0" y="336.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">Feed-forward</text>
+<text x="160.0" y="353.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">transforms each token on its own</text>
+<line x1="160" y1="386" x2="160" y2="412" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="50" y="414" width="220" height="44" rx="7" fill="#fff8c5" stroke="#d4a72c" stroke-width="1.3"/>
+<text x="160.0" y="442.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">RMSNorm</text>
+<line x1="160" y1="458" x2="160" y2="482" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="50" y="484" width="220" height="56" rx="7" fill="#fbefff" stroke="#c297ff" stroke-width="1.3"/>
+<text x="160.0" y="510.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">Output projection</text>
+<text x="160.0" y="527.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">the embedding table, reused</text>
+<line x1="160" y1="540" x2="160" y2="564" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="50" y="566" width="220" height="46" rx="7" fill="#f6f8fa" stroke="#afb8c1" stroke-width="1.3"/>
+<text x="160.0" y="587.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">Next-token scores</text>
+<text x="160.0" y="604.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">one per token in the vocabulary</text>
+<path d="M50,146 L22,146 L22,512 L48,512" fill="none" stroke="#c297ff" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text transform="rotate(-90 14 330)" x="14" y="330" text-anchor="middle" font-size="11" font-weight="400" fill="#8250df">tied weights</text>
+<rect x="400" y="46" width="450" height="566" rx="9" fill="#fcfcfd" stroke="#d0d7de"/>
+<text x="625" y="30" text-anchor="middle" font-size="13.5" font-weight="600" fill="#1f2328">Inside one block</text>
+<path d="M286,202 L400,46" fill="none" stroke="#afb8c1" stroke-width="1.5" stroke-dasharray="5 4"/>
+<path d="M286,386 L400,612" fill="none" stroke="#afb8c1" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="650" y="74" text-anchor="middle" font-size="12" font-weight="400" fill="#57606a">the residual stream comes in</text>
+<line x1="650" y1="82" x2="650" y2="112" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="550" y="114" width="200" height="40" rx="7" fill="#fff8c5" stroke="#d4a72c" stroke-width="1.3"/>
+<text x="650.0" y="140.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">RMSNorm</text>
+<line x1="650" y1="154" x2="650" y2="176" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="530" y="178" width="240" height="66" rx="7" fill="#ddf4ff" stroke="#54aeff" stroke-width="1.3"/>
+<text x="650.0" y="209.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">Grouped-query attention</text>
+<text x="650.0" y="226.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">QK-norm · rotary positions · causal</text>
+<line x1="650" y1="244" x2="650" y2="276" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<circle cx="650" cy="290" r="12" fill="#ffffff" stroke="#57606a" stroke-width="1.5"/>
+<path d="M644,290 L656,290 M650,284 L650,296" stroke="#57606a" stroke-width="1.5"/>
+<line x1="650" y1="302" x2="650" y2="330" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="550" y="332" width="200" height="40" rx="7" fill="#fff8c5" stroke="#d4a72c" stroke-width="1.3"/>
+<text x="650.0" y="358.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">RMSNorm</text>
+<line x1="650" y1="372" x2="650" y2="394" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="530" y="396" width="240" height="66" rx="7" fill="#dafbe1" stroke="#4ac26b" stroke-width="1.3"/>
+<text x="650.0" y="427.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">SwiGLU feed-forward</text>
+<text x="650.0" y="444.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">or a mixture of experts at 200B and 2T</text>
+<line x1="650" y1="462" x2="650" y2="494" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<circle cx="650" cy="508" r="12" fill="#ffffff" stroke="#57606a" stroke-width="1.5"/>
+<path d="M644,508 L656,508 M650,502 L650,514" stroke="#57606a" stroke-width="1.5"/>
+<line x1="650" y1="520" x2="650" y2="562" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="650" y="582" text-anchor="middle" font-size="12" font-weight="400" fill="#57606a">and goes on to the next block</text>
+<path d="M650,96 L462,96 L462,290 L636,290" fill="none" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<path d="M650,314 L462,314 L462,508 L636,508" fill="none" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text transform="rotate(-90 450 196)" x="450" y="196" text-anchor="middle" font-size="11" font-weight="400" fill="#57606a">skip</text>
+<text transform="rotate(-90 450 414)" x="450" y="414" text-anchor="middle" font-size="11" font-weight="400" fill="#57606a">skip</text>
+<text x="672" y="294" text-anchor="start" font-size="11" font-weight="400" fill="#57606a">add</text>
+<text x="672" y="512" text-anchor="start" font-size="11" font-weight="400" fill="#57606a">add</text>
+</svg>

@@ -1,23 +1,17 @@
 #!/usr/bin/env python3
-"""Export autocomplete or SFT model to ONNX format for deployment.
+"""Export an autocomplete model to ONNX for running in a browser.
 
-V1 approach: full recomputation (no KV cache). The models are small enough
-that full-sequence forward passes are fast on WebGPU.
+Full recomputation, no KV cache: the models are small enough that
+full-sequence forward passes are fast on WebGPU.
 
 Outputs:
   - model.onnx (full precision)
   - model_quantized.onnx (INT8 dynamic quantization)
-  - metadata.json (model config for JS runtime)
+  - metadata.json (model shape and generation defaults, for whatever runs it)
 
 Usage:
-  # Export autocomplete model (default)
   python scripts/export_autocomplete_onnx.py
-
-  # Export SFT model
-  python scripts/export_autocomplete_onnx.py --sft
-
-  # Export SFT model and copy to knowmatic-cli
-  python scripts/export_autocomplete_onnx.py --sft --copy-to-knowmatic-cli
+  python scripts/export_autocomplete_onnx.py --checkpoint autocomplete_model_small/best_model.pth
 """
 
 import argparse
@@ -30,56 +24,37 @@ from pathlib import Path
 import torch
 import torch.nn as nn
 
-PROJECT_ROOT = Path(__file__).parent.parent
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.config import Config  # noqa: E402
-from src.model.gpt import ModernGPTLanguageModel  # noqa: E402
+from language_model.config import Config
+from language_model.model.gpt import GPTLanguageModel
+from language_model.tokenizer_hf import HFTokenizer
+from scripts.paths import AUTOCOMPLETE_TOKENIZER
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
 )
 logger = logging.getLogger(__name__)
 
-BROWSER_MODELS_DIR = Path.home() / "Repos" / "browser-models"
-BROWSER_MODEL_OUTPUT = BROWSER_MODELS_DIR / "models" / "autocomplete"
-BROWSER_TOKENIZER_OUTPUT = BROWSER_MODELS_DIR / "tokenizer_autocomplete"
 # Must be the tokenizer the model was trained with (see pretokenize_autocomplete.py).
-TOKENIZER_SOURCE = PROJECT_ROOT / "models" / "tokenizer_autocomplete_16k"
+TOKENIZER_SOURCE = AUTOCOMPLETE_TOKENIZER
 
-KNOWMATIC_CLI_DIR = Path.home() / "Repos" / "knowmatic-cli"
-KNOWMATIC_MODEL_OUTPUT = KNOWMATIC_CLI_DIR / "models" / "sft"
-KNOWMATIC_TOKENIZER_OUTPUT = KNOWMATIC_CLI_DIR / "models" / "tokenizer"
+DEFAULT_CHECKPOINT = PROJECT_ROOT / "autocomplete_model" / "best_model.pth"
+DEFAULT_OUTPUT = PROJECT_ROOT / "onnx_export" / "autocomplete"
 
-# Model-type-specific defaults
-MODEL_DEFAULTS = {
-    "autocomplete": {
-        "checkpoint": PROJECT_ROOT / "autocomplete_model" / "best_model.pth",
-        "output": PROJECT_ROOT / "onnx_export" / "autocomplete",
-        "generation_defaults": {
-            "max_new_tokens": 15,
-            "temperature": 0.2,
-            "top_k": 5,
-            "stop_tokens": ["<eos>"],
-        },
-    },
-    "sft": {
-        "checkpoint": PROJECT_ROOT / "sft_model" / "best_model.pth",
-        "output": PROJECT_ROOT / "onnx_export" / "sft",
-        "generation_defaults": {
-            "max_new_tokens": 100,
-            "temperature": 0.7,
-            "top_k": 50,
-            "stop_tokens": ["<eos>"],
-        },
-    },
+GENERATION_DEFAULTS = {
+    "max_new_tokens": 15,
+    "temperature": 0.2,
+    "top_k": 5,
+    "stop_tokens": ["<eos>"],
 }
 
 
 class AutocompleteONNXWrapper(nn.Module):
     """Wraps the model to return only logits (no loss) for ONNX export."""
 
-    def __init__(self, model: ModernGPTLanguageModel) -> None:
+    def __init__(self, model: GPTLanguageModel) -> None:
         super().__init__()
         self.model = model
 
@@ -89,18 +64,19 @@ class AutocompleteONNXWrapper(nn.Module):
 
 
 def build_metadata(
-    config: Config, vocab_size: int, max_length: int, model_type: str = "autocomplete"
+    config: Config, vocab_size: int, max_length: int, tokenizer: str | None
 ) -> dict:
     """Build metadata dict for the exported model."""
-    defaults = MODEL_DEFAULTS[model_type]
     return {
-        "model_type": model_type,
+        "model_type": "autocomplete",
+        # Fingerprint of the tokenizer the model was trained with
+        "tokenizer": tokenizer,
         "vocab_size": vocab_size,
         "max_length": max_length,
         "n_embd": config.n_embd,
         "n_head": config.n_head,
         "n_layer": config.n_layer,
-        "generation_defaults": defaults["generation_defaults"],
+        "generation_defaults": GENERATION_DEFAULTS,
         "special_tokens": {
             "pad": 0,
             "unk": 1,
@@ -114,8 +90,7 @@ def export_to_onnx(
     checkpoint_path: Path,
     output_dir: Path,
     quantize: bool = True,
-    max_length: int = None,
-    model_type: str = "autocomplete",
+    max_length: int | None = None,
 ) -> Path:
     """Export model to ONNX format with optional INT8 quantization."""
     logger.info(f"Loading checkpoint from {checkpoint_path}")
@@ -130,9 +105,7 @@ def export_to_onnx(
     config.seed_everything()
     config.device = "cpu"
 
-    # Trace at the checkpoint's own context length. A hardcoded default (this was
-    # 2048, from when the preset was 2048-ctx) blows up in the forward pass as
-    # soon as a model is trained at a different block_size.
+    # Trace at the checkpoint's own context length
     if max_length is None:
         max_length = config.block_size
     elif max_length > config.block_size:
@@ -142,7 +115,7 @@ def export_to_onnx(
         )
     logger.info(f"Tracing at sequence length: {max_length}")
 
-    model = ModernGPTLanguageModel(config)
+    model = GPTLanguageModel(config)
     model.load_state_dict(checkpoint["model_state_dict"])
 
     model.eval()
@@ -174,6 +147,9 @@ def export_to_onnx(
         },
         opset_version=14,
         do_constant_folding=True,
+        # The TorchScript exporter: the newer one needs onnxscript and does not
+        # take dynamic_axes.
+        dynamo=False,
     )
 
     original_size = onnx_path.stat().st_size / (1024 * 1024)
@@ -203,7 +179,9 @@ def export_to_onnx(
             logger.warning("Install with: pip install onnxruntime")
 
     # Save metadata
-    metadata = build_metadata(config, vocab_size, max_length, model_type)
+    metadata = build_metadata(
+        config, vocab_size, max_length, checkpoint.get("tokenizer")
+    )
     metadata_path = output_dir / "metadata.json"
     with open(metadata_path, "w") as f:
         json.dump(metadata, f, indent=2)
@@ -214,92 +192,28 @@ def export_to_onnx(
     return onnx_path
 
 
-def copy_to_browser_models(output_dir: Path) -> None:
-    """Copy exported artifacts to the browser-models repository."""
-    if not BROWSER_MODELS_DIR.exists():
-        logger.warning(f"browser-models repo not found at {BROWSER_MODELS_DIR}")
-        logger.warning("Skipping copy to browser-models.")
-        return
-
-    # Copy model files
-    BROWSER_MODEL_OUTPUT.mkdir(parents=True, exist_ok=True)
-    for filename in ["model.onnx", "model_quantized.onnx", "metadata.json"]:
-        src = output_dir / filename
-        if src.exists():
-            dst = BROWSER_MODEL_OUTPUT / filename
-            shutil.copy2(str(src), str(dst))
-            logger.info(f"  Copied {filename} to {dst}")
-
-    # Copy tokenizer
-    if TOKENIZER_SOURCE.exists():
-        BROWSER_TOKENIZER_OUTPUT.mkdir(parents=True, exist_ok=True)
-        tokenizer_file = TOKENIZER_SOURCE / "tokenizer.json"
-        if tokenizer_file.exists():
-            dst = BROWSER_TOKENIZER_OUTPUT / "tokenizer.json"
-            shutil.copy2(str(tokenizer_file), str(dst))
-            logger.info(f"  Copied tokenizer.json to {dst}")
-
-    logger.info(f"Artifacts copied to {BROWSER_MODELS_DIR}")
-
-
-def copy_to_knowmatic_cli(output_dir: Path) -> None:
-    """Copy exported SFT artifacts to the knowmatic-cli repository."""
-    if not KNOWMATIC_CLI_DIR.exists():
-        logger.warning(f"knowmatic-cli repo not found at {KNOWMATIC_CLI_DIR}")
-        logger.warning("Skipping copy to knowmatic-cli.")
-        return
-
-    # Copy model files
-    KNOWMATIC_MODEL_OUTPUT.mkdir(parents=True, exist_ok=True)
-    for filename in ["model.onnx", "model_quantized.onnx"]:
-        src = output_dir / filename
-        if src.exists():
-            dst = KNOWMATIC_MODEL_OUTPUT / filename
-            shutil.copy2(str(src), str(dst))
-            logger.info(f"  Copied {filename} to {dst}")
-
-    # Copy metadata as sft_metadata.json
-    metadata_src = output_dir / "metadata.json"
-    if metadata_src.exists():
-        dst = KNOWMATIC_MODEL_OUTPUT / "sft_metadata.json"
-        shutil.copy2(str(metadata_src), str(dst))
-        logger.info(f"  Copied metadata.json to {dst}")
-
-    # Copy tokenizer
-    tokenizer_file = TOKENIZER_SOURCE / "tokenizer.json"
-    if tokenizer_file.exists():
-        KNOWMATIC_TOKENIZER_OUTPUT.mkdir(parents=True, exist_ok=True)
-        dst = KNOWMATIC_TOKENIZER_OUTPUT / "tokenizer_autocomplete.json"
-        shutil.copy2(str(tokenizer_file), str(dst))
-        logger.info(f"  Copied tokenizer.json to {dst}")
-
-    logger.info(f"SFT artifacts copied to {KNOWMATIC_CLI_DIR}")
+def copy_to(output_dir: Path, target_dir: Path, tokenizer_dir: Path) -> None:
+    """Copy the exported model and its tokenizer into another directory."""
+    with open(output_dir / "metadata.json") as f:
+        expected = json.load(f).get("tokenizer")
+    HFTokenizer(tokenizer_dir).check_fingerprint(expected, "The exported model")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    files = [
+        output_dir / name
+        for name in ("model.onnx", "model_quantized.onnx", "metadata.json")
+    ]
+    files.append(tokenizer_dir / "tokenizer.json")
+    for source in files:
+        if source.exists():
+            shutil.copy2(source, target_dir / source.name)
+            logger.info(f"  Copied {source.name} to {target_dir}")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Export model to ONNX")
-    parser.add_argument(
-        "--sft",
-        action="store_true",
-        help="Export SFT model instead of autocomplete model",
-    )
-    parser.add_argument(
-        "--checkpoint",
-        type=Path,
-        default=None,
-        help="Path to model checkpoint (auto-set based on --sft)",
-    )
-    parser.add_argument(
-        "--output",
-        type=Path,
-        default=None,
-        help="Output directory (auto-set based on --sft)",
-    )
-    parser.add_argument(
-        "--no-quantize",
-        action="store_true",
-        help="Skip quantization",
-    )
+    parser = argparse.ArgumentParser(description="Export an autocomplete model to ONNX")
+    parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT)
+    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--no-quantize", action="store_true", help="Skip quantization")
     parser.add_argument(
         "--max-length",
         type=int,
@@ -307,47 +221,34 @@ def main() -> None:
         help="Maximum sequence length (default: the checkpoint's own block_size)",
     )
     parser.add_argument(
-        "--copy-to-browser-models",
-        action="store_true",
-        help="Copy artifacts to browser-models repo",
+        "--tokenizer",
+        type=Path,
+        default=TOKENIZER_SOURCE,
+        help="Tokenizer the model was trained with (only used by --copy-to)",
     )
     parser.add_argument(
-        "--copy-to-knowmatic-cli",
-        action="store_true",
-        help="Copy SFT artifacts to knowmatic-cli repo",
+        "--copy-to",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="Also copy the exported files and the tokenizer into this directory",
     )
-
     args = parser.parse_args()
 
-    model_type = "sft" if args.sft else "autocomplete"
-    defaults = MODEL_DEFAULTS[model_type]
-
-    checkpoint = args.checkpoint or defaults["checkpoint"]
-    output_dir = args.output or defaults["output"]
-
-    if not checkpoint.exists():
-        logger.error(f"Checkpoint not found: {checkpoint}")
-        if model_type == "sft":
-            logger.error("Train the SFT model first with: python scripts/train_sft.py")
-        else:
-            logger.error(
-                "Train the model first with: python scripts/train_autocomplete.py"
-            )
+    if not args.checkpoint.exists():
+        logger.error(f"Checkpoint not found: {args.checkpoint}")
+        logger.error("Train the model first with: python scripts/train_autocomplete.py")
         sys.exit(1)
 
     export_to_onnx(
-        checkpoint_path=checkpoint,
-        output_dir=output_dir,
+        checkpoint_path=args.checkpoint,
+        output_dir=args.output,
         quantize=not args.no_quantize,
         max_length=args.max_length,
-        model_type=model_type,
     )
 
-    if args.copy_to_browser_models:
-        copy_to_browser_models(output_dir)
-
-    if args.copy_to_knowmatic_cli:
-        copy_to_knowmatic_cli(output_dir)
+    if args.copy_to:
+        copy_to(args.output, args.copy_to, args.tokenizer)
 
 
 if __name__ == "__main__":

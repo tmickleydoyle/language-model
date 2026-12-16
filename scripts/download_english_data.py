@@ -19,15 +19,12 @@ import argparse
 import json
 import logging
 import random
-import sys
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).parent.parent
-sys.path.insert(0, str(PROJECT_ROOT))
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
-from datasets import load_dataset  # noqa: E402
-
-from download_autocomplete_data import (  # noqa: E402
+from datasets import load_dataset
+from download_autocomplete_data import (
     RANDOM_SEED,
     VAL_RATIO,
     clean_text,
@@ -87,7 +84,7 @@ def load_prompt_corpus(prompts_dir: Path) -> list[str]:
     return texts
 
 
-def main(prompts_dir: Path | None) -> None:
+def main(prompts_dir: Path | None, output_dir: Path) -> None:
     """Download, clean, deduplicate, and split the corpus."""
     logger.info("=" * 60)
     logger.info("General English Dataset Download & Preparation")
@@ -117,15 +114,15 @@ def main(prompts_dir: Path | None) -> None:
     val_size = int(len(all_texts) * VAL_RATIO)
     splits = {"val": all_texts[:val_size], "train": all_texts[val_size:]}
 
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    output_dir.mkdir(parents=True, exist_ok=True)
     for split, texts in splits.items():
-        with open(OUTPUT_DIR / f"{split}.jsonl", "w", encoding="utf-8") as f:
+        with open(output_dir / f"{split}.jsonl", "w", encoding="utf-8") as f:
             for text in texts:
                 f.write(json.dumps({"text": text}) + "\n")
         chars = sum(len(t) for t in texts)
         logger.info(f"{split}: {len(texts):,} texts, {chars:,} chars")
 
-    logger.info(f"Saved to {OUTPUT_DIR}")
+    logger.info(f"Saved to {output_dir}")
 
 
 def parse_args() -> argparse.Namespace:
@@ -138,8 +135,10 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Existing prompt corpus ({train,val}.jsonl) to mix in.",
     )
+    parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR)
     return parser.parse_args()
 
 
 if __name__ == "__main__":
-    main(prompts_dir=parse_args().prompts_dir)
+    args = parse_args()
+    main(prompts_dir=args.prompts_dir, output_dir=args.output_dir)

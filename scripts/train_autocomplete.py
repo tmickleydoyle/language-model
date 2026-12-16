@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Train a causal LM for autocomplete on agentic coding prompts.
+"""Train a language model on pre-tokenized text.
 
-Trains on the pre-tokenized autocomplete data (see pretokenize_autocomplete.py)
-with the Muon+AdamW optimizer. The model is the autocomplete preset by default
-(384d, 6 heads, 8 layers, 512 context) or any rung of the scale ladder via
---scale. Designed for browser deployment via ONNX.
+Reads the token files written by pretokenize_autocomplete.py and trains with
+the Muon+AdamW optimizer. The model is the autocomplete preset by default
+(384 wide, 6 heads, 8 layers, 512 context) or any rung of the scale ladder via
+--scale.
 
-Every TrainConfig field can be overridden on the command line, for example:
+Every TrainConfig field is a flag, for example:
 
-  python scripts/train_autocomplete.py --max_steps 2000 --batch_size 8
+  python scripts/train_autocomplete.py --scale 2M --max-steps 2000 --batch-size 8
 
 Run under torchrun to train on several GPUs:
 
@@ -18,103 +18,102 @@ Run under torchrun to train on several GPUs:
 import argparse
 import dataclasses
 import logging
+import os
 import sys
 from pathlib import Path
 
+import numpy as np
 import torch
 
-PROJECT_ROOT = Path(__file__).parent.parent
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.config import SCALE_LADDER, Config  # noqa: E402
-from src.model.gpt import ModernGPTLanguageModel  # noqa: E402
-from src.tokenizer_hf import HFTokenizer  # noqa: E402
-from src.training import TrainConfig, train  # noqa: E402
+from language_model.config import SCALE_LADDER, Config
+from language_model.data import TokenDataset
+from language_model.model.gpt import GPTLanguageModel
+from language_model.tokenizer_hf import HFTokenizer
+from language_model.training import TrainConfig, train
+from scripts.paths import AUTOCOMPLETE_TOKENIZER
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(levelname)s - %(message)s",
-    handlers=[
-        logging.StreamHandler(),
-        logging.FileHandler("autocomplete_training.log"),
-    ],
-)
+LOG_FORMAT = "%(asctime)s - %(levelname)s - %(message)s"
+logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)
 logger = logging.getLogger(__name__)
 
-# Must match pretokenize_autocomplete.py -- see the note there on 16k vs 24k.
-TOKENIZER_PATH = PROJECT_ROOT / "models" / "tokenizer_autocomplete_16k"
+TOKENIZER_PATH = AUTOCOMPLETE_TOKENIZER
 
-# One "epoch" of the previous epoch-based runs was 9000 batches of 16 with
-# gradient accumulation 4, i.e. 2250 optimizer steps of 32,768 tokens.
-STEPS_PER_EPOCH = 2250
-
-# Defaults reproduce the token-packing run: 42 epochs = 94,500 steps = 3.0966B
-# tokens over a 1.060B-token corpus (2.92 passes).
-#
-# LRs match the settings that trained the first 22M model; the 8e-5 / 1e-5 pair
-# used for the first 52M attempt stalled.
-#
-# Batch 16 with accumulation 4 rather than batch 32 with accumulation 2: batch
-# 32 needed 17.2GB of MPS allocation against 9.7GB for batch 16, for the same
-# tokens per step.
-#
-# Warmup 0.05 not 0.10: it is a fraction of all steps, and 10% of 94,500 would
-# spend 4.5 epochs at reduced LR.
+# The defaults are the full-corpus run of the autocomplete preset: 94,500
+# updates of 32,768 tokens (16 sequences of 512, accumulated 4 times) is 3.1B
+# tokens, just under three passes over the 1.06B-token corpus that
+# download_autocomplete_data.py builds. Short runs on small data want fewer
+# steps and higher learning rates; the README has a recipe.
 DEFAULTS = TrainConfig(
     data_dir=str(PROJECT_ROOT / "data" / "tokenized_autocomplete"),
     output_dir=str(PROJECT_ROOT / "autocomplete_model"),
-    max_steps=42 * STEPS_PER_EPOCH,
+    max_steps=94_500,
     batch_size=16,
     grad_accum_steps=4,
     muon_lr=2e-4,
     adamw_lr=3e-5,
+    # A fraction of all steps: more than this spends too long at a reduced rate
     warmup_ratio=0.05,
     label_smoothing=0.05,
-    eval_interval=STEPS_PER_EPOCH,
+    eval_interval=2250,
     early_stop_patience=5,
-    # A crash should never cost more than about 20 minutes of compute.
     checkpoint_interval=500,
     log_interval=25,
 )
 
+# Completions logged during training, every second evaluation
 SAMPLE_EVERY_EVALS = 2
-SAMPLE_PROMPTS = [
-    "Write a function that",
-    "Refactor the",
-    "Add unit tests for",
-    "Fix the bug where",
-]
+SAMPLE_PROMPTS = 4
+SAMPLE_PROMPT_TOKENS = 4
+
+
+def sample_prompts(val_data: TokenDataset, tokenizer: HFTokenizer) -> list[list[int]]:
+    """The opening tokens of a few validation texts, to complete during training."""
+    tokens = np.asarray(val_data.tokens[:100_000])
+    prompts: list[list[int]] = []
+    for start in np.flatnonzero(tokens == tokenizer.BOS_TOKEN_ID):
+        opening = tokens[start + 1 : start + 1 + SAMPLE_PROMPT_TOKENS].tolist()
+        whole = len(opening) == SAMPLE_PROMPT_TOKENS
+        if whole and not {tokenizer.BOS_TOKEN_ID, tokenizer.EOS_TOKEN_ID} & set(
+            opening
+        ):
+            prompts.append([tokenizer.BOS_TOKEN_ID, *opening])
+        if len(prompts) == SAMPLE_PROMPTS:
+            break
+    return prompts
 
 
 def generate_samples(
-    model: ModernGPTLanguageModel,
+    model: GPTLanguageModel,
     tokenizer: HFTokenizer,
-    prompts: list[str],
+    prompts: list[list[int]],
     max_new_tokens: int = 30,
 ) -> None:
-    """Generate sample completions for monitoring training progress."""
+    """Log a completion of each prompt, to watch the model improve."""
     device = next(model.parameters()).device
     was_training = model.training
-    for prompt_text in prompts:
-        input_ids = torch.tensor(
-            [[tokenizer.BOS_TOKEN_ID] + tokenizer.encode(prompt_text)],
-            dtype=torch.long,
-            device=device,
-        )
+    for prompt in prompts:
+        input_ids = torch.tensor([prompt], dtype=torch.long, device=device)
         generated = model.generate(
             input_ids, max_new_tokens=max_new_tokens, temperature=0.3, top_k=10
         )[0].tolist()
         if tokenizer.EOS_TOKEN_ID in generated:
             generated = generated[: generated.index(tokenizer.EOS_TOKEN_ID)]
 
-        decoded = tokenizer.decode(generated, skip_special_tokens=True)
-        logger.info(f'  Prompt: "{prompt_text}"')
-        logger.info(f"  -> {decoded}")
+        # One line each, whatever the text contains
+        shown = [
+            " ".join(tokenizer.decode(ids, skip_special_tokens=True).split())
+            for ids in (prompt, generated)
+        ]
+        logger.info(f'  Prompt: "{shown[0]}"')
+        logger.info(f"  -> {shown[1]}")
     model.train(was_training)
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Train autocomplete model")
+    parser = argparse.ArgumentParser(description="Train a language model")
     parser.add_argument(
         "--resume",
         type=str,
@@ -123,7 +122,7 @@ def parse_args() -> argparse.Namespace:
         "output directory, when it matches the architecture)",
     )
     parser.add_argument(
-        "--init_from",
+        "--init-from",
         type=str,
         default=None,
         help="Start a new run from this checkpoint's weights (fresh optimizer and "
@@ -136,38 +135,45 @@ def parse_args() -> argparse.Namespace:
         help="Train a rung of the scale ladder instead of the autocomplete preset",
     )
     parser.add_argument(
-        "--gradient_checkpointing",
+        "--tokenizer",
+        type=Path,
+        default=TOKENIZER_PATH,
+        help="Tokenizer the data was encoded with",
+    )
+    parser.add_argument(
+        "--device",
+        choices=["auto", "cuda", "mps", "cpu"],
+        default="auto",
+        help="Where to train (auto: CUDA, then Apple MPS, then CPU)",
+    )
+    parser.add_argument(
+        "--gradient-checkpointing",
         action="store_true",
         help="Recompute block activations in backward: far less memory, slower steps",
     )
     for field in dataclasses.fields(TrainConfig):
+        flag = "--" + field.name.replace("_", "-")
         default = getattr(DEFAULTS, field.name)
         if field.type is bool:
             parser.add_argument(
-                f"--{field.name}",
-                action=argparse.BooleanOptionalAction,
-                default=default,
+                flag, action=argparse.BooleanOptionalAction, default=default
             )
         else:
-            parser.add_argument(f"--{field.name}", type=field.type, default=default)
+            parser.add_argument(flag, type=field.type, default=default)
     return parser.parse_args()
 
 
 def build_model_config(
-    scale: str | None, vocab_size: int, gradient_checkpointing: bool
+    scale: str | None,
+    vocab_size: int,
+    gradient_checkpointing: bool,
+    device: str | None = None,
 ) -> Config:
     """Model configuration for this run."""
     if scale is not None:
-        config = Config.scale_preset(scale)
+        config = Config.scale_preset(scale, device=device)
     else:
-        config = Config.autocomplete_preset()
-        # No dropout. The preset's 0.15 was tuned for "~300-500K prompts"; this
-        # corpus is 7.4M prompts / 1.06B tokens at under 3 passes, where there
-        # is nothing to regularize against. On an earlier run the same model on
-        # the same batches scored 2.6717 with dropout on and 3.6840 with it off:
-        # it had adapted to the 1/(1-p) scaling and was badly underconfident in
-        # eval mode, which is the only mode generation and deployment use.
-        config.dropout = 0.0
+        config = Config.autocomplete_preset(device=device)
     # The tokenizer decides the vocabulary, whatever the preset assumed.
     config.vocab_size = vocab_size
     config.gradient_checkpointing = gradient_checkpointing
@@ -180,39 +186,60 @@ def main() -> None:
         **{f.name: getattr(args, f.name) for f in dataclasses.fields(TrainConfig)}
     )
 
+    # Keep the log next to the checkpoints it describes. Under torchrun only
+    # the first process writes it.
+    if int(os.environ.get("RANK", "0")) == 0:
+        Path(cfg.output_dir).mkdir(parents=True, exist_ok=True)
+        file_handler = logging.FileHandler(Path(cfg.output_dir) / "training.log")
+        file_handler.setFormatter(logging.Formatter(LOG_FORMAT))
+        logging.getLogger().addHandler(file_handler)
+
     logger.info("=" * 60)
-    logger.info("Autocomplete Model Training")
+    logger.info("Language Model Training")
     logger.info("=" * 60)
 
-    if not TOKENIZER_PATH.exists():
-        logger.error(f"Tokenizer not found at {TOKENIZER_PATH}")
+    if not args.tokenizer.exists():
+        logger.error(f"Tokenizer not found at {args.tokenizer}")
         logger.error("Run train_autocomplete_tokenizer.py first.")
         sys.exit(1)
-    if not (Path(cfg.data_dir) / "train.bin").exists():
+    if not (Path(cfg.data_dir) / "val.bin").exists():
         logger.error(f"Tokenized data not found at {cfg.data_dir}")
         logger.error("Run pretokenize_autocomplete.py first.")
         sys.exit(1)
 
-    tokenizer = HFTokenizer(str(TOKENIZER_PATH))
+    tokenizer = HFTokenizer(str(args.tokenizer))
     config = build_model_config(
-        args.scale, tokenizer.vocab_size, args.gradient_checkpointing
+        args.scale, tokenizer.vocab_size, args.gradient_checkpointing, args.device
     )
     logger.info(f"Vocabulary size: {config.vocab_size}, device: {config.device}")
 
-    def sample_after_eval(
-        model: ModernGPTLanguageModel, step: int, metrics: dict
-    ) -> None:
+    val_data = TokenDataset(cfg.data_dir, "val", config.block_size)
+    try:
+        tokenizer.check_fingerprint(
+            val_data.tokenizer_fingerprint, f"The data in {cfg.data_dir}"
+        )
+    except ValueError as error:
+        logger.error(str(error))
+        sys.exit(1)
+    prompts = sample_prompts(val_data, tokenizer)
+
+    def sample_after_eval(model: GPTLanguageModel, step: int, metrics: dict) -> None:
         if (step // cfg.eval_interval) % SAMPLE_EVERY_EVALS == 0:
             logger.info("Sample completions:")
-            generate_samples(model, tokenizer, SAMPLE_PROMPTS)
+            generate_samples(model, tokenizer, prompts)
 
-    summary = train(
-        config,
-        cfg,
-        resume=args.resume,
-        on_eval=sample_after_eval,
-        init_from=args.init_from,
-    )
+    try:
+        summary = train(
+            config,
+            cfg,
+            resume=args.resume,
+            on_eval=sample_after_eval,
+            init_from=args.init_from,
+        )
+    except ValueError as error:
+        # Data, tokenizer and checkpoint that do not belong together
+        logger.error(str(error))
+        sys.exit(1)
 
     logger.info("=" * 60)
     logger.info(f"Training finished at step {summary['steps']:,}")
