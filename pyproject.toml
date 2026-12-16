@@ -59,7 +59,6 @@ ignore = ["E501"]
 # Scripts and tests put the repository on sys.path before importing from it.
 "scripts/**" = ["E402"]
 "tests/**" = ["E402"]
-"notebooks/**" = ["E402"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["language_model", "scripts"]

@@ -2,7 +2,7 @@
 
 Every script is parsed and its use of this repository is checked: the names it
 imports exist, the Config fields it sets exist, and the script paths mentioned
-in the docs and shell scripts point at real files.
+in the docs point at real files.
 """
 
 import ast
@@ -17,13 +17,8 @@ from language_model.training import TrainConfig
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = sorted((ROOT / "scripts").rglob("*.py"))
-DOCUMENTS = sorted(
-    [
-        *(ROOT / "scripts").rglob("*.py"),
-        *(ROOT / "scripts").rglob("*.sh"),
-        *ROOT.glob("*.md"),
-    ]
-)
+DOCS = [ROOT / name for name in ("README.md", "CONTRIBUTING.md", "SECURITY.md")]
+DOCUMENTS = sorted([*SCRIPTS, *DOCS])
 
 
 def script_id(path: Path) -> str:
@@ -104,7 +99,7 @@ def test_mentioned_scripts_exist(document):
 def documented_commands() -> list:
     """Every ``python scripts/NAME.py ...`` command in the docs, with its flags."""
     commands = []
-    for document in ROOT.glob("*.md"):
+    for document in DOCS:
         text = document.read_text().replace("\\\n", " ")
         for line in text.splitlines():
             match = re.search(r"python3? (scripts/\w+\.py)(.*)", line)
@@ -120,7 +115,13 @@ def test_docs_show_commands():
 
 @pytest.mark.parametrize("document,script,flags", sorted(set(documented_commands())))
 def test_documented_flags_exist(document, script, flags):
-    source = (ROOT / script).read_text()
+    unknown = sorted(set(flags) - script_flags(ROOT / script))
+    assert not unknown, f"{document}: {script} has no {unknown}"
+
+
+def script_flags(script: Path) -> set:
+    """The flags a script defines."""
+    source = script.read_text()
     defined = {"--help", *re.findall(r"\"(--[\w-]+)\"", source)}
     if "dataclasses.fields(TrainConfig)" in source:
         # train_autocomplete.py turns every TrainConfig field into a flag
@@ -129,5 +130,15 @@ def test_documented_flags_exist(document, script, flags):
             defined.add(f"--{flag}")
             if field.type is bool:
                 defined.add(f"--no-{flag}")
-    unknown = sorted(set(flags) - defined)
-    assert not unknown, f"{document}: {script} has no {unknown}"
+    return defined
+
+
+# Flags of other programs that the docs mention
+FOREIGN_FLAGS = {"--nproc_per_node", "--index-url", "--check"}
+
+
+@pytest.mark.parametrize("document", DOCS, ids=script_id)
+def test_every_flag_written_in_the_docs_exists(document):
+    known = set().union(*(script_flags(script) for script in SCRIPTS)) | FOREIGN_FLAGS
+    written = set(re.findall(r"(?<![\w-])(--[a-z][\w-]*)", document.read_text()))
+    assert not sorted(written - known)

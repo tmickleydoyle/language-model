@@ -16,10 +16,11 @@ Only the current `main` branch is supported.
   trust.
 - **The autocomplete server has no authentication.** It binds to `127.0.0.1`
   by default and is meant for one person on their own machine. It refuses
-  requests that come from a page on another site (a foreign `Origin`, or a
-  `Host` that is not the local machine). With `--host 0.0.0.0` anyone who can
-  reach it can read the prompts that were sent and make the model train on
-  theirs, so do not do that on a shared network.
+  requests that a page on another site could make: those with a foreign
+  `Origin`, and those addressed to a host name other than `localhost`, so open
+  it by IP address or as `localhost`. With `--host 0.0.0.0` anyone who can
+  reach the machine can read the prompts that were sent and make the model
+  train on theirs, so do not do that on a shared network.
 - **Sent prompts are stored in plain text** in `data/sent_prompts.jsonl`.
 - **The data scripts download public datasets** from Hugging Face and train on
   them as they are.

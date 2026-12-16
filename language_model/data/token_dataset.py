@@ -45,13 +45,20 @@ class TokenFileWriter:
 
 
 def write_meta(
-    data_dir: Union[str, Path], vocab_size: int, token_counts: Dict[str, int]
+    data_dir: Union[str, Path],
+    vocab_size: int,
+    token_counts: Dict[str, int],
+    tokenizer: Optional[str] = None,
 ) -> None:
-    """Describe the token files in ``data_dir`` (one ``<split>.bin`` per split)."""
+    """Describe the token files in ``data_dir`` (one ``<split>.bin`` per split).
+
+    ``tokenizer`` is the fingerprint of the tokenizer that produced them.
+    """
     meta = {
         "vocab_size": vocab_size,
         "dtype": token_dtype(vocab_size).name,
         "tokens": token_counts,
+        "tokenizer": tokenizer,
     }
     with open(Path(data_dir) / META_FILE, "w") as f:
         json.dump(meta, f, indent=2)
@@ -72,6 +79,7 @@ class TokenDataset:
             meta = json.load(f)
 
         self.vocab_size: int = meta["vocab_size"]
+        self.tokenizer_fingerprint: Optional[str] = meta.get("tokenizer")
         self.block_size = block_size
         self.tokens = np.memmap(
             data_dir / f"{split}.bin", dtype=meta["dtype"], mode="r"

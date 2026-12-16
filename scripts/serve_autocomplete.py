@@ -9,12 +9,15 @@ model is fine-tuned on the most recent ones (see RecentLearner), so patterns
 you just typed show up in later suggestions, also in different wording.
 
 Usage:
-  python scripts/serve_autocomplete.py --checkpoint autocomplete_model_small/best_model.pth
+  python scripts/serve_autocomplete.py
+  python scripts/serve_autocomplete.py --checkpoint autocomplete_model_small/best_model.pth \
+      --tokenizer models/tokenizer_small
   # then open http://127.0.0.1:8765
 """
 
 import argparse
 import copy
+import ipaddress
 import json
 import logging
 import math
@@ -53,8 +56,8 @@ MAX_TEXT_CHARS = 20_000
 MAX_NEW_TOKENS = 64
 MAX_TEMPERATURE = 2.0
 MAX_BODY_BYTES = 1_000_000
-# Names a browser on this machine can reach a server bound to loopback by
-LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1"}
+# Longest half-typed word, in tokens, the model is asked to finish
+MAX_HEALING_TOKENS = 16
 SENT_SHOWN = 20  # sent prompts listed by /info for the page to display
 
 
@@ -140,6 +143,7 @@ class Completer:
         config.device = device
 
         tokenizer = HFTokenizer(str(tokenizer_path))
+        tokenizer.check_fingerprint(checkpoint.get("tokenizer"), str(checkpoint_path))
         if tokenizer.vocab_size != config.vocab_size:
             raise ValueError(
                 f"Tokenizer has {tokenizer.vocab_size} tokens but the model was "
@@ -185,6 +189,9 @@ class Completer:
         """
         context, required = split_typed_text(text)
         healing_tokens = len(self.tokenizer.encode(required)) if required else 0
+        if healing_tokens > MAX_HEALING_TOKENS:
+            # A long unbroken run (a URL, a hash) is not a word to finish.
+            return {"completion": "", "tokens": 0, "ms": 0.0, "confidence": None}
         total_new_tokens = max_new_tokens + healing_tokens
 
         block_size = self.model.config.block_size
@@ -525,15 +532,21 @@ def make_handler(learner: RecentLearner, sent: SentPrompts, ui_file: Path) -> ty
             A page on another site can make the browser post here, which shows
             up as a foreign Origin, or point a hostname of its own at this
             machine to read the replies (DNS rebinding), which shows up as a
-            Host that is not this server.
+            Host that is a name rather than an address. So the server answers
+            only to ``localhost`` and to IP addresses.
             """
             host = self.headers.get("Host", "")
-            name = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
-            bound = self.server.server_address[0]
-            if bound in LOOPBACK_HOSTS and name not in LOOPBACK_HOSTS:
-                return False
+            if host.startswith("["):
+                name = host[1 : host.find("]")]
+            else:
+                name = host.rsplit(":", 1)[0]
+            if name != "localhost":
+                try:
+                    ipaddress.ip_address(name)
+                except ValueError:
+                    return False
             origin = self.headers.get("Origin")
-            return origin is None or origin == f"http://{host}"
+            return origin is None or origin in (f"http://{host}", f"https://{host}")
 
         def _send(self, status: int, body: bytes, content_type: str) -> None:
             self.send_response(status)

@@ -281,6 +281,7 @@ def train(
         ns_steps=cfg.ns_steps,
     )
     num_params = sum(p.numel() for p in model.parameters())
+    data_tokens = {"train": len(train_data.tokens), "val": len(val_data.tokens)}
 
     step = 0
     best_val_loss = float("inf")
@@ -293,6 +294,15 @@ def train(
     )
     if resume_path is not None:
         checkpoint = torch.load(resume_path, map_location=device, weights_only=False)
+        saved_tokens = checkpoint.get("data_tokens")
+        if saved_tokens is not None and saved_tokens != data_tokens:
+            raise ValueError(
+                f"{resume_path} belongs to a run on other data ({saved_tokens} "
+                f"tokens; {cfg.data_dir} has {data_tokens}). Continuing it here "
+                "would mix two corpora under one step count. Use another output "
+                "directory, or pass the checkpoint as init_from to start a new "
+                "run from its weights."
+            )
         model.load_state_dict(checkpoint["model_state_dict"])
         optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
         step = checkpoint["step"]
@@ -349,6 +359,8 @@ def train(
             "train_config": asdict(cfg),
             "vocab_size": model_config.vocab_size,
             "arch_version": ARCH_VERSION,
+            "data_tokens": data_tokens,
+            "tokenizer": train_data.tokenizer_fingerprint,
         }
 
     model.train()

@@ -40,7 +40,7 @@ python scripts/train_autocomplete_tokenizer.py
 python scripts/pretokenize_autocomplete.py
 
 # 4. Train a 2.8M-parameter model
-python scripts/train_autocomplete.py --scale 2M --max-steps 2000 \
+python scripts/train_autocomplete.py --scale 2M --device cpu --max-steps 2000 \
     --grad-accum-steps 1 --muon-lr 2e-3 --adamw-lr 1e-3 --eval-interval 500
 
 # 5. Type to it at http://127.0.0.1:8765
@@ -61,51 +61,67 @@ Steps 1 to 3 take about a minute. Step 4 takes about 20 minutes on an
 Apple-silicon laptop CPU and logs the validation loss every 500 steps:
 
 ```
-step 500 | val loss 2.9787 (ppl 19.66)
-step 1,000 | val loss 2.6398 (ppl 14.01)
-step 1,500 | val loss 2.4894 (ppl 12.05)
-step 2,000 | val loss 2.4283 (ppl 11.34)
+step 500 | val loss 2.9588 (ppl 19.28) | smoothed 3.4271
+step 1,000 | val loss 2.6258 (ppl 13.82) | smoothed 3.1188
+step 1,500 | val loss 2.4794 (ppl 11.93) | smoothed 2.9784
+step 2,000 | val loss 2.4165 (ppl 11.21) | smoothed 2.9209
 ```
 
+"smoothed" is the same loss with the label smoothing that training uses; the
+first number is the one to compare between runs.
+
 In step 5, typing "Once upon a time, there was a little" gets
-" girl named Lily. She loved to" in gray. Tab accepts it.
+" girl named Lily. She loved to play" in gray. Tab accepts it.
 
 In step 4, `--scale 2M` picks the smallest model and the other flags are a
 recipe for a short run: 2,000 updates of 16 sequences, higher learning rates
-than the defaults, validation every 500 steps. If the run is interrupted, run
+than the defaults, validation every 500 steps. `--device cpu` is there because
+that is what the numbers here were measured on; leave it out to use a GPU. If the run is interrupted, run
 the same command again: it continues from `latest_checkpoint.pth`, which is
 written every 500 steps.
 
 ### Train on something else
 
-**Another Hugging Face dataset.** Only step 1 changes. Name the dataset, the
-column that holds the text and, if the dataset has several configurations,
-which one:
+**Another Hugging Face dataset.** Name the dataset, the column that holds the
+text and, if the dataset has several configurations, which one. A new dataset
+means a new tokenizer and a new model, so give them their own directories:
 
 ```bash
 python scripts/download_hf_dataset.py wikimedia/wikipedia --config 20231101.simple \
-    --column text --rows 50000
+    --column text --rows 50000 --output-dir data/wiki
+python scripts/train_autocomplete_tokenizer.py --data-dir data/wiki \
+    --output-dir models/tokenizer_wiki
+python scripts/pretokenize_autocomplete.py --data-dir data/wiki \
+    --output-dir data/tokenized_wiki --tokenizer models/tokenizer_wiki
+python scripts/train_autocomplete.py --scale 2M --device cpu --max-steps 2000 \
+    --grad-accum-steps 1 --muon-lr 2e-3 --adamw-lr 1e-3 --eval-interval 500 \
+    --data-dir data/tokenized_wiki --output-dir wiki_model --tokenizer models/tokenizer_wiki
+python scripts/serve_autocomplete.py --checkpoint wiki_model/best_model.pth \
+    --tokenizer models/tokenizer_wiki
 ```
 
-**Your own text.** Skip step 1 and write `data/autocomplete/train.jsonl` and
-`val.jsonl` yourself, one JSON object per line: `{"text": "..."}`.
+**Your own text.** Skip the download and write `train.jsonl` and `val.jsonl`
+yourself, one JSON object per line: `{"text": "..."}`.
 
-**A second model.** A model only works with the tokenizer its data was encoded
-with, so step 2 refuses to replace an existing tokenizer. Give the second model
-its own directories with `--output-dir`, `--data-dir` and `--tokenizer`, the
-way [the model in the recording](#the-model-in-the-recording) does.
+**What stops you mixing things up.** A model only works with the tokenizer its
+data was encoded with, and two tokenizers of the same size are
+indistinguishable by shape. So the tokenizer step refuses to replace an
+existing tokenizer, token files and checkpoints record which tokenizer made
+them and every script refuses a different one, and a training run is not
+resumed on data other than the data it started on.
 
 ### Train something bigger
 
 `--scale` picks the model: `2M`, `20M`, `200M` and up (see the
-[scale ladder](#scale-ladder)). Leave it out for the 19M autocomplete preset.
-A bigger model wants more data and more steps: raise `--rows` and
-`--max-steps`, and for runs of tens of thousands of steps leave out the two
+[scale ladder](#7-scale-ladder)). Leave it out for the 19M autocomplete preset.
+A bigger model wants more data and more steps, in directories of its own:
+raise `--rows` and `--max-steps`, and for runs of tens of thousands of steps leave out the two
 learning-rate flags to use the defaults (`2e-4` and `3e-5`).
 
-The script trains on a GPU when it finds one (CUDA, then Apple MPS) and on the
-CPU otherwise; `--device cpu` forces the CPU. The numbers in this README were
-measured on a CPU.
+Without `--device`, the script trains on a GPU when it finds one (CUDA, then
+Apple MPS) and on the CPU otherwise. The numbers in this README were measured
+on a CPU, and the GPU paths have not been run with this version (see
+[Limits](#limits)).
 
 | Flag | Effect |
 |------|--------|
@@ -113,7 +129,7 @@ measured on a CPU.
 | `--max-steps N` | Number of updates |
 | `--batch-size N`, `--grad-accum-steps N` | Sequences per batch, and batches per update; a sequence is as long as the model's context |
 | `--muon-lr`, `--adamw-lr` | Learning rates for the weight matrices and for embeddings and norms |
-| `--precision auto\|fp32\|bf16\|fp16` | Mixed precision; `auto` picks bf16 on CUDA and fp32 elsewhere |
+| `--precision auto\|fp32\|bf16\|fp16` | Mixed precision; `auto` picks 16-bit on CUDA (bf16 where supported) and fp32 elsewhere |
 | `--no-chunked-loss` | Hold the logits of the whole batch: a few percent faster, more memory |
 | `--gradient-checkpointing` | Recompute block activations in backward: far less memory, slower steps |
 | `--compile` | `torch.compile` the model |
@@ -140,7 +156,8 @@ python scripts/train_autocomplete_tokenizer.py --data-dir data/autocomplete_smal
     --output-dir models/tokenizer_small
 python scripts/pretokenize_autocomplete.py --data-dir data/autocomplete_small \
     --output-dir data/tokenized_autocomplete_small --tokenizer models/tokenizer_small
-python scripts/train_autocomplete.py --scale 2M --tokenizer models/tokenizer_small \
+python scripts/train_autocomplete.py --scale 2M --device cpu \
+    --tokenizer models/tokenizer_small \
     --data-dir data/tokenized_autocomplete_small --output-dir autocomplete_model_small \
     --max-steps 4500 --grad-accum-steps 1 --muon-lr 2e-3 --adamw-lr 1e-3 \
     --warmup-ratio 0.03 --label-smoothing 0 \
@@ -157,7 +174,8 @@ it on Simple English Wikipedia, SQuAD questions and Alpaca instructions:
 python scripts/download_english_data.py --prompts-dir data/autocomplete_small
 python scripts/pretokenize_autocomplete.py --data-dir data/autocomplete_general \
     --output-dir data/tokenized_autocomplete_general --tokenizer models/tokenizer_small
-python scripts/train_autocomplete.py --scale 2M --tokenizer models/tokenizer_small \
+python scripts/train_autocomplete.py --scale 2M --device cpu \
+    --tokenizer models/tokenizer_small \
     --init-from autocomplete_model_small/best_model.pth \
     --data-dir data/tokenized_autocomplete_general --output-dir autocomplete_model_general \
     --max-steps 4500 --grad-accum-steps 1 --muon-lr 2e-3 --adamw-lr 1e-3 \
@@ -183,7 +201,8 @@ text from a fixed vocabulary. `scripts/train_autocomplete_tokenizer.py` learns
 that vocabulary from your data with byte-level BPE. It starts from the 256
 possible bytes and keeps merging the pair of pieces that occurs most often into
 a new piece, until there are 16,000. Common words end up as one token, rare
-words as several, and any text at all can be encoded. A word usually carries
+words as several, and because every byte has a token, any text at all can be
+encoded. A word usually carries
 the space before it (`" capital"` is one token), which matters for the
 autocomplete later.
 
@@ -299,7 +318,7 @@ used. A small extra loss keeps the router from sending everything to the same
 experts:
 
 ```
-balance = num_experts × Σ over experts (share of tokens routed to it × its mean router probability)
+balance = num_experts × Σ over experts (its share of all routing choices × its mean router probability)
 ```
 
 It equals 1 when routing is even, and is added to the training loss with a
@@ -319,8 +338,8 @@ block does not make the stream grow with depth. Gains start at 1.
 The model is scored with cross-entropy: minus the log of the probability it
 gave to the token that really came next, averaged over every position in the
 batch. A model that knows nothing scores `ln(16000) = 9.68`. The TinyStories
-model above reaches 2.43, which is as uncertain as choosing among
-`e^2.43 = 11.3` equally likely tokens; that number is the perplexity.
+model above reaches 2.42, which is as uncertain as choosing among
+`e^2.42 ≈ 11.2` equally likely tokens; that number is the perplexity.
 
 The scores for one batch are the largest thing training holds: batch × context
 × vocabulary numbers, 524 MB for 16 × 512 × 16,000, and growing with both
@@ -330,9 +349,11 @@ gradients flow back through it. Memory peaks at one chunk instead of the whole
 batch, and the price is running the output projection twice (4% slower; see
 [Measured](#measured)). `--no-chunked-loss` turns it off.
 
-With a mixture of experts, the balance loss of every layer is added. Label
-smoothing is available (`--label-smoothing`); validation always reports the
-plain cross-entropy.
+With a mixture of experts, the balance loss of every layer is added. The
+training script smooths the labels by 0.05 unless told otherwise
+(`--label-smoothing`): the target is 95% the real token and 5% spread over the
+vocabulary, which discourages overconfidence. Validation reports the plain
+cross-entropy and, as "smoothed", the same thing the training loss measures.
 
 ### 7. Scale ladder
 
@@ -424,7 +445,8 @@ completions of validation texts are logged along the way.
 `latest_checkpoint.pth` is written to a temporary file and renamed, so a crash
 cannot leave half a file. It holds the weights, both optimizers' state, the
 step, the history and the state of the random generator that picks windows. A
-resumed run therefore sees exactly the batches it would have seen. Checkpoints
+resumed single-process run therefore sees exactly the batches it would have
+seen. Checkpoints
 record the model's shape and an architecture version: a checkpoint of another
 shape in the same directory is not resumed from, a `best_model.pth` of another
 shape is renamed instead of overwritten, and weights from an older version of
@@ -450,7 +472,8 @@ the scores for the next token and:
   probabilities add up to `top_p`,
 - samples one token from what is left and appends it.
 
-It stops after `max_new_tokens`, or when the model produces `<eos>`. A
+It stops after `max_new_tokens`, or earlier at `<eos>` when the caller passes
+`eos_token_id`, as the server does. A
 `logits_processor` can edit the scores before sampling; the autocomplete uses
 that hook.
 
@@ -467,9 +490,9 @@ standard library only.
 its first tokens are restricted to ones that spell out what was typed after it.
 " o" can become " of" or " on", never " the".
 
-**Only when confident.** The server takes the most likely token at each step
-and stops before the first one that has less than 50% probability (adjustable
-under Settings). A half-finished word is trimmed back to the last whole one.
+**Only when confident.** The page asks for the most likely token at each step
+and for the suggestion to stop before the first one with less than 50%
+probability (adjustable under Settings). A half-finished word is trimmed back to the last whole one.
 An unsure model suggests one word, or nothing, rather than a guess.
 
 **Learning from what you send.** Enter sends the prompt, and the model learns
@@ -495,8 +518,9 @@ marked "Personal"; "Learn from these" switches between the copy and the trained
 model.
 
 The cost, measured on held-out prompts with the 2.8M model: one learned prompt
-raises the loss elsewhere by about 0.05, and eight by about 0.2. Without the
-two guards, 32 training steps raise it by 0.63.
+raises the loss elsewhere by about 0.05. Learning eight at once raised it by
+about 0.2, which is why the window is three. Without the two guards, 32
+training steps raise it by 0.63.
 
 Sent prompts are stored in plain text in `data/sent_prompts.jsonl`.
 
@@ -506,7 +530,7 @@ All on a laptop CPU.
 
 | | |
 |---|---|
-| 2.8M model, TinyStories, 2,000 updates of 16 x 512 tokens | validation loss 2.43 in about 20 minutes |
+| 2.8M model, TinyStories, 2,000 updates of 16 x 512 tokens | validation loss 2.42 in about 20 minutes |
 | 2.8M model, coding prompts, 4,500 updates of 16 x 512 tokens | validation loss 2.42 in 37 minutes |
 | Same model continued on English and coding prompts | validation loss 3.07 (English 3.46, coding 2.52) |
 | Generation at a 480-token context, with the key/value cache | 9.5 ms per token |
@@ -531,8 +555,9 @@ pip install -e ".[onnx]"
 python scripts/export_autocomplete_onnx.py
 ```
 
-All three take `--tokenizer`, and `--model-dir` or `--checkpoint`, for a model
-that is not in the default place.
+For a model that is not in the default place, all three take `--tokenizer`,
+the first two `--model-dir` (and the first `--data-dir`), and the export
+`--checkpoint`.
 
 ## Limits
 

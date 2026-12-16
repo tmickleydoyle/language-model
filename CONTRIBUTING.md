@@ -40,6 +40,8 @@ actions published by GitHub, pinned to a commit.
   fields exist, and every script path and flag shown in the docs is real.
 - A change to the model that alters what a checkpoint means needs a new
   `ARCH_VERSION`, so older checkpoints are refused instead of misread.
+- The pictures in `docs/` are part of the explanation. If the code they draw
+  changes, they change with it.
 - Never commit data, tokenizers, checkpoints, exports or logs. `.gitignore`
   covers the places the scripts write to.
 - Numbers in the README are measurements. Change one only with a new

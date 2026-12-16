@@ -123,7 +123,7 @@ def pretokenize(data_dir: Path, tokenizer_path: Path, output_dir: Path) -> None:
             val_file, output_dir / "val.bin", tokenizer_path, vocab_size
         ),
     }
-    write_meta(output_dir, vocab_size, counts)
+    write_meta(output_dir, vocab_size, counts, tokenizer.fingerprint)
 
     logger.info(f"Train: {counts['train']:,} tokens")
     logger.info(f"Val:   {counts['val']:,} tokens")

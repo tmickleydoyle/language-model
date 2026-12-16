@@ -5,7 +5,8 @@ Generates completions for hand-written coding prompts that are in none of the
 training sets, prints them and saves them as JSON next to the model.
 
 Usage:
-  python scripts/eval_autocomplete_unseen.py --model-dir autocomplete_model_small
+  python scripts/eval_autocomplete_unseen.py --model-dir autocomplete_model_small \
+      --tokenizer models/tokenizer_small
 """
 
 import argparse
@@ -96,21 +97,13 @@ def generate_completion(
     return tokenizer.decode(generated, skip_special_tokens=True)
 
 
-def detect_device() -> str:
-    """Auto-detect the best available compute device."""
-    if torch.cuda.is_available():
-        return "cuda"
-    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-        return "mps"
-    return "cpu"
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Complete 25 prompts the autocomplete model has not seen"
     )
     parser.add_argument("--model-dir", type=Path, default=MODEL_DIR)
     parser.add_argument("--tokenizer", type=Path, default=TOKENIZER_PATH)
+    parser.add_argument("--device", default="cpu", help="cpu, cuda or mps")
     args = parser.parse_args()
 
     logger.info("=" * 60)
@@ -123,7 +116,7 @@ def main() -> None:
         logger.error("Train the model first with train_autocomplete.py")
         sys.exit(1)
 
-    device = detect_device()
+    device = args.device
     logger.info("Device: %s", device)
 
     tokenizer = HFTokenizer(str(args.tokenizer))
@@ -131,6 +124,7 @@ def main() -> None:
 
     logger.info("Loading model from %s...", checkpoint_path)
     checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)
+    tokenizer.check_fingerprint(checkpoint.get("tokenizer"), str(checkpoint_path))
 
     config = Config.from_dict(checkpoint["config"])
     config.seed_everything()

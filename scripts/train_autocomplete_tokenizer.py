@@ -92,6 +92,9 @@ def main() -> None:
     trainer = trainers.BpeTrainer(
         vocab_size=args.vocab_size,
         special_tokens=SPECIAL_TOKENS,
+        # All 256 bytes, so text with characters the corpus never used still
+        # encodes instead of losing them.
+        initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
         show_progress=True,
         min_frequency=args.min_frequency,
     )

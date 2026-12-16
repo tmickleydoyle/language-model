@@ -18,6 +18,7 @@ Run under torchrun to train on several GPUs:
 import argparse
 import dataclasses
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -68,11 +69,9 @@ SAMPLE_PROMPTS = 4
 SAMPLE_PROMPT_TOKENS = 4
 
 
-def sample_prompts(
-    data_dir: str, block_size: int, tokenizer: HFTokenizer
-) -> list[list[int]]:
+def sample_prompts(val_data: TokenDataset, tokenizer: HFTokenizer) -> list[list[int]]:
     """The opening tokens of a few validation texts, to complete during training."""
-    tokens = np.asarray(TokenDataset(data_dir, "val", block_size).tokens[:100_000])
+    tokens = np.asarray(val_data.tokens[:100_000])
     prompts: list[list[int]] = []
     for start in np.flatnonzero(tokens == tokenizer.BOS_TOKEN_ID):
         opening = tokens[start + 1 : start + 1 + SAMPLE_PROMPT_TOKENS].tolist()
@@ -187,11 +186,13 @@ def main() -> None:
         **{f.name: getattr(args, f.name) for f in dataclasses.fields(TrainConfig)}
     )
 
-    # Keep the log next to the checkpoints it describes
-    Path(cfg.output_dir).mkdir(parents=True, exist_ok=True)
-    file_handler = logging.FileHandler(Path(cfg.output_dir) / "training.log")
-    file_handler.setFormatter(logging.Formatter(LOG_FORMAT))
-    logging.getLogger().addHandler(file_handler)
+    # Keep the log next to the checkpoints it describes. Under torchrun only
+    # the first process writes it.
+    if int(os.environ.get("RANK", "0")) == 0:
+        Path(cfg.output_dir).mkdir(parents=True, exist_ok=True)
+        file_handler = logging.FileHandler(Path(cfg.output_dir) / "training.log")
+        file_handler.setFormatter(logging.Formatter(LOG_FORMAT))
+        logging.getLogger().addHandler(file_handler)
 
     logger.info("=" * 60)
     logger.info("Language Model Training")
@@ -212,7 +213,15 @@ def main() -> None:
     )
     logger.info(f"Vocabulary size: {config.vocab_size}, device: {config.device}")
 
-    prompts = sample_prompts(cfg.data_dir, config.block_size, tokenizer)
+    val_data = TokenDataset(cfg.data_dir, "val", config.block_size)
+    try:
+        tokenizer.check_fingerprint(
+            val_data.tokenizer_fingerprint, f"The data in {cfg.data_dir}"
+        )
+    except ValueError as error:
+        logger.error(str(error))
+        sys.exit(1)
+    prompts = sample_prompts(val_data, tokenizer)
 
     def sample_after_eval(model: GPTLanguageModel, step: int, metrics: dict) -> None:
         if (step // cfg.eval_interval) % SAMPLE_EVERY_EVALS == 0:

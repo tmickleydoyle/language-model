@@ -7,7 +7,7 @@ sample completions with agentic coding prompts for qualitative inspection.
 Usage:
   python scripts/eval_autocomplete.py
   python scripts/eval_autocomplete.py --model-dir autocomplete_model_small \
-      --data-dir data/tokenized_autocomplete_small
+      --data-dir data/tokenized_autocomplete_small --tokenizer models/tokenizer_small
 """
 
 import argparse
@@ -132,20 +132,12 @@ def generate_completion(
     return tokenizer.decode(generated, skip_special_tokens=True)
 
 
-def detect_device() -> str:
-    """Auto-detect the best available compute device."""
-    if torch.cuda.is_available():
-        return "cuda"
-    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-        return "mps"
-    return "cpu"
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate an autocomplete model")
     parser.add_argument("--model-dir", type=Path, default=MODEL_DIR)
     parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
     parser.add_argument("--tokenizer", type=Path, default=TOKENIZER_PATH)
+    parser.add_argument("--device", default="cpu", help="cpu, cuda or mps")
     args = parser.parse_args()
 
     logger.info("=" * 60)
@@ -159,7 +151,7 @@ def main() -> None:
         logger.error("Train the model first with train_autocomplete.py")
         sys.exit(1)
 
-    device = detect_device()
+    device = args.device
     logger.info(f"Device: {device}")
 
     # Load tokenizer
@@ -169,6 +161,7 @@ def main() -> None:
     # Load model
     logger.info(f"Loading model from {checkpoint_path}...")
     checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)
+    tokenizer.check_fingerprint(checkpoint.get("tokenizer"), str(checkpoint_path))
 
     config = Config.from_dict(checkpoint["config"])
     config.seed_everything()

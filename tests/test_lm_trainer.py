@@ -242,6 +242,28 @@ class TestTrain:
 
         assert [entry["step"] for entry in summary["history"]] == [3, 6]
 
+    def test_a_run_is_not_resumed_on_other_data(self, data_dir, tmp_path):
+        output_dir = tmp_path / "run"
+        train(model_config(), train_config(data_dir, output_dir, max_steps=3))
+
+        longer = list(range(VOCAB)) * 41
+        write_split(data_dir, "train", longer)
+        write_meta(data_dir, VOCAB, {"train": len(longer), "val": VOCAB * 8})
+
+        with pytest.raises(ValueError, match="other data"):
+            train(model_config(), train_config(data_dir, output_dir, max_steps=6))
+
+    def test_checkpoints_record_their_data_and_tokenizer(self, data_dir, tmp_path):
+        write_meta(data_dir, VOCAB, {"train": VOCAB * 40, "val": VOCAB * 8}, "abc123")
+        output_dir = tmp_path / "run"
+        train(model_config(), train_config(data_dir, output_dir, max_steps=3))
+
+        checkpoint = torch.load(output_dir / "best_model.pth", weights_only=False)
+
+        assert TokenDataset(data_dir, "train", BLOCK).tokenizer_fingerprint == "abc123"
+        assert checkpoint["tokenizer"] == "abc123"
+        assert checkpoint["data_tokens"] == {"train": VOCAB * 40, "val": VOCAB * 8}
+
     def test_init_from_starts_a_fresh_run_with_the_given_weights(
         self, data_dir, tmp_path
     ):

@@ -29,6 +29,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from language_model.config import Config
 from language_model.model.gpt import GPTLanguageModel
+from language_model.tokenizer_hf import HFTokenizer
 from scripts.paths import AUTOCOMPLETE_TOKENIZER
 
 logging.basicConfig(
@@ -62,10 +63,14 @@ class AutocompleteONNXWrapper(nn.Module):
         return logits
 
 
-def build_metadata(config: Config, vocab_size: int, max_length: int) -> dict:
+def build_metadata(
+    config: Config, vocab_size: int, max_length: int, tokenizer: str | None
+) -> dict:
     """Build metadata dict for the exported model."""
     return {
         "model_type": "autocomplete",
+        # Fingerprint of the tokenizer the model was trained with
+        "tokenizer": tokenizer,
         "vocab_size": vocab_size,
         "max_length": max_length,
         "n_embd": config.n_embd,
@@ -174,7 +179,9 @@ def export_to_onnx(
             logger.warning("Install with: pip install onnxruntime")
 
     # Save metadata
-    metadata = build_metadata(config, vocab_size, max_length)
+    metadata = build_metadata(
+        config, vocab_size, max_length, checkpoint.get("tokenizer")
+    )
     metadata_path = output_dir / "metadata.json"
     with open(metadata_path, "w") as f:
         json.dump(metadata, f, indent=2)
@@ -187,6 +194,9 @@ def export_to_onnx(
 
 def copy_to(output_dir: Path, target_dir: Path, tokenizer_dir: Path) -> None:
     """Copy the exported model and its tokenizer into another directory."""
+    with open(output_dir / "metadata.json") as f:
+        expected = json.load(f).get("tokenizer")
+    HFTokenizer(tokenizer_dir).check_fingerprint(expected, "The exported model")
     target_dir.mkdir(parents=True, exist_ok=True)
     files = [
         output_dir / name

@@ -302,7 +302,7 @@ class TestSwiGLU:
         swiglu = SwiGLU(small_model_config)
         swiglu.eval()  # Disable dropout
 
-        # Test with zeros - should produce non-zero output due to bias terms
+        # There are no biases, so zeros map to zeros
         x_zeros = torch.zeros(1, 1, small_model_config.n_embd)
 
         # Test with positive and negative values
@@ -389,13 +389,6 @@ class TestTransformerBlock:
 
         assert torch.allclose(block_out, final_out, atol=1e-6)
 
-    def test_block_pre_norm(self, small_model_config):
-        """Test that TransformerBlock uses pre-normalization."""
-        block = TransformerBlock(small_model_config)
-
-        assert hasattr(block, "attention_norm")
-        assert hasattr(block, "ffn_norm")
-
 
 class TestGPTLanguageModel:
     """Test cases for GPTLanguageModel class."""
@@ -477,20 +470,22 @@ class TestGPTLanguageModel:
             model.lm_head.weight, torch.ones_like(model.lm_head.weight)
         )
 
-    @pytest.mark.parametrize("temperature", [0.1, 0.5, 1.0, 2.0])
-    def test_model_temperature_scaling(self, small_model_config, temperature):
-        """Test generation with different temperature values."""
+    def test_low_temperature_always_picks_the_most_likely_token(
+        self, small_model_config
+    ):
         model = GPTLanguageModel(small_model_config)
-        model.eval()
-
         idx = torch.randint(0, small_model_config.vocab_size, (1, 4))
 
+        outputs = []
+        for seed in (0, 1, 2):
+            torch.manual_seed(seed)
+            outputs.append(model.generate(idx, max_new_tokens=6, temperature=1e-4))
         with torch.no_grad():
-            generated = model.generate(idx, max_new_tokens=4, temperature=temperature)
+            logits, _ = model(idx)
 
-        assert generated.shape == (1, 8)
-        assert torch.all(generated >= 0)
-        assert torch.all(generated < small_model_config.vocab_size)
+        assert torch.equal(outputs[0], outputs[1])
+        assert torch.equal(outputs[0], outputs[2])
+        assert outputs[0][0, 4] == logits[0, -1].argmax()
 
 
 class TestModelIntegration:
@@ -507,14 +502,13 @@ class TestModelIntegration:
 
         logits, loss = model(idx, targets)
 
-        # Backward pass
+        before = model.blocks[0].attention.q_proj.weight.detach().clone()
         optimizer.zero_grad()
         loss.backward()
         optimizer.step()
 
-        # Check that parameters were updated
-        assert loss.item() > 0
-        assert torch.isfinite(loss).all()
+        assert torch.isfinite(loss)
+        assert not torch.equal(model.blocks[0].attention.q_proj.weight, before)
 
     def test_model_serialization(self, small_model_config, tmp_path):
         """A saved state dict loads into a new model and gives the same logits."""

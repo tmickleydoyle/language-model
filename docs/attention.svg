@@ -22,7 +22,7 @@
 <line x1="150" y1="158" x2="150" y2="182" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
 <rect x="45" y="184" width="210" height="50" rx="7" fill="#fff8c5" stroke="#d4a72c" stroke-width="1.3"/>
 <text x="150.0" y="207.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">RMSNorm</text>
-<text x="150.0" y="224.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">every vector to the same length</text>
+<text x="150.0" y="224.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">rescale each vector, learned gain</text>
 <line x1="150" y1="234" x2="150" y2="258" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
 <rect x="45" y="260" width="210" height="50" rx="7" fill="#fbefff" stroke="#c297ff" stroke-width="1.3"/>
 <text x="150.0" y="283.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">Rotary position</text>
@@ -31,7 +31,7 @@
 <line x1="440" y1="158" x2="440" y2="182" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
 <rect x="335" y="184" width="210" height="50" rx="7" fill="#fff8c5" stroke="#d4a72c" stroke-width="1.3"/>
 <text x="440.0" y="207.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">RMSNorm</text>
-<text x="440.0" y="224.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">every vector to the same length</text>
+<text x="440.0" y="224.0" text-anchor="middle" font-size="11.5" font-weight="400" fill="#57606a">rescale each vector, learned gain</text>
 <line x1="440" y1="234" x2="440" y2="258" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow)"/>
 <rect x="335" y="260" width="210" height="50" rx="7" fill="#fbefff" stroke="#c297ff" stroke-width="1.3"/>
 <text x="440.0" y="283.0" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">Rotary position</text>

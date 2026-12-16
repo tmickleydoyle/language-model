@@ -1,5 +1,6 @@
 """A thin wrapper around a HuggingFace ``tokenizers`` tokenizer."""
 
+import hashlib
 from pathlib import Path
 from typing import Any, Optional, Union
 
@@ -23,6 +24,9 @@ class HFTokenizer:
     def __init__(self, tokenizer_path: Optional[Union[str, Path]] = None) -> None:
         """Initialize tokenizer, optionally loading from path."""
         self._tokenizer: Any = None
+        # Identifies the tokenizer file, so data and models can say which
+        # tokenizer they were made with.
+        self.fingerprint: Optional[str] = None
         if tokenizer_path:
             self.load(tokenizer_path)
 
@@ -45,6 +49,7 @@ class HFTokenizer:
             raise FileNotFoundError(f"Tokenizer not found at {tokenizer_file}")
 
         self._tokenizer = Tokenizer.from_file(str(tokenizer_file))
+        self.fingerprint = hashlib.sha256(tokenizer_file.read_bytes()).hexdigest()[:16]
 
         # Verify special tokens
         vocab = self._tokenizer.get_vocab()
@@ -57,6 +62,20 @@ class HFTokenizer:
         self.UNK_TOKEN_ID = vocab.get(self.UNK_TOKEN, 1)
         self.BOS_TOKEN_ID = vocab[self.BOS_TOKEN]
         self.EOS_TOKEN_ID = vocab[self.EOS_TOKEN]
+
+    def check_fingerprint(self, expected: Optional[str], owner: str) -> None:
+        """Raise if ``owner`` (token files or a model) was made with another tokenizer.
+
+        Two tokenizers of the same size are interchangeable as far as shapes
+        go, and produce nonsense. ``expected`` is None for data and
+        checkpoints written before fingerprints were recorded.
+        """
+        if expected is not None and expected != self.fingerprint:
+            raise ValueError(
+                f"{owner} was made with a different tokenizer (fingerprint "
+                f"{expected}; this one is {self.fingerprint}). Use the tokenizer "
+                "it was made with."
+            )
 
     @property
     def vocab_size(self) -> int:

@@ -221,10 +221,11 @@ class Config:
     def scale_preset(cls, name: str, device: Optional[str] = None) -> "Config":
         """Create the model configuration for one rung of the scale ladder.
 
-        The block is identical at every rung; width, context and vocabulary
-        grow from one rung to the next, and depth with them up to 20B. The two largest rungs are mixtures of
-        experts: their total size is the name, but a token only passes through
-        ``top_k_experts`` experts per layer (see ``parameter_count``).
+        The block is identical at every rung; width grows at each one and
+        depth, context and vocabulary mostly grow with it. The two largest rungs
+        are mixtures of experts: their total size is the name, but a token only
+        passes through ``top_k_experts`` experts per layer (see
+        ``parameter_count``).
 
         Args:
             name: One of SCALE_LADDER's keys ("2M" ... "2T")

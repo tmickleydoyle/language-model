@@ -15,7 +15,9 @@ def tokenizer_dir(tmp_path):
     tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
     tokenizer.decoder = decoders.ByteLevel()
     trainer = trainers.BpeTrainer(
-        vocab_size=300, special_tokens=["<pad>", "<unk>", "<bos>", "<eos>"]
+        vocab_size=300,
+        special_tokens=["<pad>", "<unk>", "<bos>", "<eos>"],
+        initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
     )
     tokenizer.train_from_iterator(TEXTS, trainer)
     tokenizer.save(str(tmp_path / "tokenizer.json"))
@@ -47,11 +49,39 @@ def test_text_survives_a_round_trip(tokenizer_dir):
     assert tokenizer.decode(tokenizer.encode(text)) == text
 
 
-def test_special_tokens_can_be_left_out_of_decoded_text(tokenizer_dir):
+def test_special_tokens_are_left_out_of_decoded_text(tokenizer_dir):
     tokenizer = HFTokenizer(tokenizer_dir)
     ids = [tokenizer.BOS_TOKEN_ID, *tokenizer.encode("a dog"), tokenizer.EOS_TOKEN_ID]
 
     assert tokenizer.decode(ids, skip_special_tokens=True) == "a dog"
+
+
+def test_characters_the_corpus_never_used_still_round_trip(tokenizer_dir):
+    tokenizer = HFTokenizer(tokenizer_dir)
+    text = "Zürich costs 5€ ✓"
+
+    assert tokenizer.decode(tokenizer.encode(text)) == text
+
+
+def test_fingerprint_identifies_the_tokenizer_file(tokenizer_dir, tmp_path):
+    tokenizer = HFTokenizer(tokenizer_dir)
+    same = HFTokenizer(tokenizer_dir / "tokenizer.json")
+
+    other_dir = tmp_path / "other"
+    other_dir.mkdir()
+    content = (tokenizer_dir / "tokenizer.json").read_text()
+    (other_dir / "tokenizer.json").write_text(
+        content.replace("<pad>", "<pad>", 1) + "\n"
+    )
+    other = HFTokenizer(other_dir)
+
+    assert tokenizer.fingerprint == same.fingerprint
+    assert tokenizer.fingerprint != other.fingerprint
+
+    tokenizer.check_fingerprint(tokenizer.fingerprint, "a model")
+    tokenizer.check_fingerprint(None, "a model saved before fingerprints")
+    with pytest.raises(ValueError, match="different tokenizer"):
+        tokenizer.check_fingerprint(other.fingerprint, "a model")
 
 
 def test_missing_tokenizer_is_reported(tmp_path):

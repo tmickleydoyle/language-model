@@ -144,6 +144,14 @@ class TestCompleter:
         assert len(prompt) + new_tokens == 16
         assert prompt[-5:] == ids("b c d")
 
+    def test_a_long_unbroken_run_is_not_a_word_to_finish(self, completer, monkeypatch):
+        prompts = scripted(completer, monkeypatch, ids("never used"))
+
+        result = completer.complete("see https://example.com/" + "a" * 40)
+
+        assert result["completion"] == ""
+        assert prompts == []
+
     def test_zero_temperature_is_greedy(self, completer, monkeypatch):
         prompts = scripted(completer, monkeypatch, ids("!"))
 
@@ -543,7 +551,14 @@ class TestHttp:
         assert payload["error"]
 
     @pytest.mark.parametrize(
-        "headers", [{"Origin": "http://evil.example"}, {"Host": "evil.example:8765"}]
+        "headers",
+        [
+            {"Origin": "http://evil.example"},
+            {"Host": "evil.example:8765"},
+            # A name pointed at this machine, with a matching Origin
+            {"Host": "evil.example:8765", "Origin": "http://evil.example:8765"},
+            {"Host": ""},
+        ],
     )
     def test_requests_from_other_sites_are_refused(self, base_url, headers):
         assert post(base_url + "/forget", b"{}", **headers)[0] == 403
