@@ -117,15 +117,30 @@ python scripts/serve_autocomplete.py --checkpoint autocomplete_model_small/best_
 # open http://127.0.0.1:8765
 ```
 
-Type a prompt and a grey suggestion appears inline; Tab accepts it, Esc dismisses
-it. The server uses only the standard library and binds to localhost.
+A one-minute recording is in `demo/autocomplete-learning.mp4`.
 
-Pressing Enter sends the prompt, which also remembers it: the next time you start
-typing the same words, the rest is suggested from memory (shown in blue) instead
-of by the model. This is instant and does not change the model. Untick "Suggest
-from memory" to compare with the model alone, or "Forget all" to clear it.
-Remembered prompts are stored in `data/typed_memory.jsonl` (gitignored), in the
-same format as the training corpora.
+- **Suggestions.** Type a prompt and the continuation appears inline; Tab accepts
+  it, Esc dismisses it. A half-typed word is continued: the model reads up to the
+  last word boundary and may only produce tokens that spell out what was typed
+  after it.
+- **Confidence.** A suggestion stops before the first token the model gives less
+  than 50% probability (adjustable under Settings), so an unsure model suggests
+  a word or nothing rather than a guess.
+- **Learning.** Enter sends the prompt and the model learns from it: a working
+  copy is fine-tuned for a few steps on the three most recently sent prompts,
+  always restarting from the trained weights. After sending "what is the capital
+  of Ohio?", typing "The capital o" suggests "f Ohio". Suggestions that come from
+  what it learned are marked "Personal", next to what the trained model would
+  have said.
+- **Control.** "Learn from these" switches between the adapted and the trained
+  model; "Forget all" resets it.
+
+Learning is pattern learning, not lookup, so it shifts the whole model a little:
+with the 2.8M-parameter model each learned prompt costs some accuracy elsewhere,
+which the confidence threshold mostly hides as shorter suggestions. Sent prompts
+are stored in `data/sent_prompts.jsonl` (gitignored), in the same format as the
+training corpora. The server uses only the standard library and binds to
+localhost.
 
 ## Project Structure
 

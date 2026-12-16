@@ -15,7 +15,7 @@ always computed in float32.
 
 import logging
 import math
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import torch
 import torch.nn as nn
@@ -528,6 +528,10 @@ class ModernGPTLanguageModel(VersionedModule):
         top_k: Optional[int] = None,
         top_p: Optional[float] = None,
         use_cache: bool = True,
+        logits_processor: Optional[
+            Callable[[torch.Tensor, torch.Tensor], torch.Tensor]
+        ] = None,
+        eos_token_id: Optional[int] = None,
     ) -> torch.Tensor:
         """Sample ``max_new_tokens`` tokens after ``idx``.
 
@@ -536,6 +540,10 @@ class ModernGPTLanguageModel(VersionedModule):
         which invalidates cached positions, so generation falls back to
         recomputing the last ``block_size`` tokens per step. Only the last
         position is projected onto the vocabulary.
+
+        ``logits_processor(idx, logits)`` may rewrite the next-token logits
+        before sampling, for example to forbid tokens. Generation stops early
+        once every sequence has just produced ``eos_token_id``.
         """
         if max_new_tokens <= 0:
             raise ValueError(f"max_new_tokens must be positive, got {max_new_tokens}")
@@ -560,7 +568,10 @@ class ModernGPTLanguageModel(VersionedModule):
                     hidden, _ = self._hidden_states(idx, kv_cache)
                 else:
                     hidden, _ = self._hidden_states(idx[:, -1:], kv_cache)
-                logits = self.lm_head(hidden[:, -1, :]).float() / temperature
+                logits = self.lm_head(hidden[:, -1, :]).float()
+                if logits_processor is not None:
+                    logits = logits_processor(idx, logits)
+                logits = logits / temperature
 
                 if top_k is not None:
                     top_k = min(top_k, logits.size(-1))
@@ -588,6 +599,10 @@ class ModernGPTLanguageModel(VersionedModule):
                 probs = F.softmax(logits, dim=-1)
                 next_token = torch.multinomial(probs, num_samples=1)
                 idx = torch.cat([idx, next_token], dim=1)
+                if eos_token_id is not None and bool(
+                    (next_token == eos_token_id).all()
+                ):
+                    break
 
         return idx
 

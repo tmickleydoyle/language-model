@@ -6,155 +6,175 @@
 <title>Prompt autocomplete</title>
 <style>
   :root {
-    --bg: #f6f7f9; --panel: #ffffff; --text: #1c1f24; --muted: #6b7280;
-    --ghost: #9aa3b2; --border: #d9dde4; --accent: #2563eb; --error: #b42318;
+    --bg: #f5f6f8; --card: #ffffff; --text: #16181d; --muted: #667085; --faint: #98a2b3;
+    --border: #e4e7ec; --accent: #3b5bdb; --accent-soft: #eef2ff; --personal: #5b6ee1;
+    --good: #12805c; --error: #b42318; --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 8px 24px rgba(16, 24, 40, .06);
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #14161a; --panel: #1d2026; --text: #e6e8ec; --muted: #9099a8;
-      --ghost: #6f7a8c; --border: #31363f; --accent: #6ea0ff; --error: #ff8a80;
+      --bg: #111318; --card: #191c22; --text: #e7e9ee; --muted: #98a2b3; --faint: #667085;
+      --border: #2a2f38; --accent: #8098ff; --accent-soft: #1f2540; --personal: #94a6ff;
+      --good: #4cc79b; --error: #ff8a80; --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 8px 24px rgba(0, 0, 0, .25);
     }
   }
   * { box-sizing: border-box; }
   body {
     margin: 0; background: var(--bg); color: var(--text);
-    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+    -webkit-font-smoothing: antialiased;
   }
-  main { max-width: 860px; margin: 0 auto; padding: 32px 20px 48px; }
-  h1 { font-size: 20px; margin: 0 0 4px; }
-  #model-info { color: var(--muted); font-size: 13px; margin: 0 0 20px; }
-  .editor {
-    position: relative; background: var(--panel); border: 1px solid var(--border);
-    border-radius: 10px; height: 280px; overflow: hidden;
-  }
-  .editor:focus-within { border-color: var(--accent); }
+  main { max-width: 720px; margin: 0 auto; padding: 48px 20px 56px; }
+  h1 { font-size: 22px; font-weight: 650; letter-spacing: -0.01em; margin: 0 0 6px; }
+  .lede { color: var(--muted); margin: 0 0 28px; }
+  #model-info { white-space: nowrap; }
+
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow); overflow: hidden; }
+  .card-head { display: flex; align-items: center; justify-content: space-between; height: 48px; padding: 0 16px; border-bottom: 1px solid var(--border); }
+  .card-head h2 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 0; }
+  .actions { display: flex; align-items: center; gap: 16px; font-size: 13px; }
+
+  .switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; }
+  .switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+  .track { width: 30px; height: 18px; border-radius: 999px; background: var(--border); position: relative; transition: background .15s; flex: none; }
+  .track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .25); transition: transform .15s; }
+  .switch input:checked + .track { background: var(--accent); }
+  .switch input:checked + .track::after { transform: translateX(12px); }
+  .switch input:focus-visible + .track { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  .link { border: 0; background: none; padding: 4px 0; color: var(--muted); font-size: 13px; }
+  .link:hover { color: var(--text); }
+  button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+
+  /* Fixed heights throughout: nothing below moves when content changes. */
+  #history { list-style: none; margin: 0; padding: 10px 16px; height: 196px; overflow-y: auto; scrollbar-gutter: stable; }
+  #history li { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 7px 0; animation: rise .18s ease-out; }
+  #history .prompt { overflow-wrap: anywhere; }
+  #history .state { flex: none; font-size: 12px; color: var(--good); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #history li.learning .state { color: var(--muted); }
+  #history li.faded .prompt, #history li.faded .state, #history.paused .prompt, #history.paused .state { color: var(--faint); }
+  #history li.failed .state { color: var(--error); }
+  #history .empty { display: block; height: 100%; padding: 60px 24px 0; text-align: center; color: var(--faint); animation: none; }
+  .spinner { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border: 1.5px solid var(--border); border-top-color: var(--muted); border-radius: 50%; vertical-align: -1px; animation: spin .7s linear infinite; }
+
+  .composer { border-top: 1px solid var(--border); }
+  .editor { position: relative; height: 104px; }
   .mirror, #input {
-    position: absolute; inset: 0; margin: 0; padding: 16px; border: 0;
-    font: 15px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    white-space: pre-wrap; overflow-wrap: break-word; overflow-y: auto;
-    letter-spacing: 0; tab-size: 4;
+    position: absolute; inset: 0; margin: 0; padding: 14px 16px; border: 0;
+    font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+    letter-spacing: 0; white-space: pre-wrap; overflow-wrap: break-word;
+    overflow-y: auto; scrollbar-width: none;
   }
+  .mirror::-webkit-scrollbar, #input::-webkit-scrollbar { display: none; }
   .mirror { color: transparent; pointer-events: none; }
-  #ghost { color: var(--ghost); }
-  #ghost.from-memory { color: var(--accent); opacity: 0.75; }
-  #input {
-    width: 100%; height: 100%; resize: none; outline: none;
-    background: transparent; color: var(--text); caret-color: var(--text);
-  }
-  #input::placeholder { color: var(--muted); }
-  .hint { display: flex; justify-content: space-between; gap: 12px; margin: 8px 2px 0; font-size: 13px; color: var(--muted); }
-  #status.error { color: var(--error); }
-  kbd {
-    font: 12px ui-monospace, Menlo, monospace; border: 1px solid var(--border);
-    border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; background: var(--panel);
-  }
-  .controls { display: flex; flex-wrap: wrap; gap: 20px; margin-top: 20px; }
-  .controls label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
-  .controls input[type=number] {
-    width: 96px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px;
-    background: var(--panel); color: var(--text); font: inherit;
-  }
-  .controls input[type=range] { width: 180px; accent-color: var(--accent); }
-  .memory { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 20px; font-size: 13px; color: var(--muted); }
-  .memory label { display: flex; align-items: center; gap: 6px; color: var(--text); }
-  .memory input[type=checkbox] { accent-color: var(--accent); }
-  .memory button, #send {
-    padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px;
-    background: var(--panel); color: var(--text); font: inherit; font-size: 13px; cursor: pointer;
-  }
-  .memory button:hover, #send:hover { border-color: var(--accent); }
-  #sent { margin: 12px 0 0; padding-left: 20px; font-size: 13px; color: var(--muted); }
-  #sent:empty { display: none; }
-  .examples { margin-top: 24px; }
-  .examples h2 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 0 0 8px; }
-  .examples button {
-    margin: 0 8px 8px 0; padding: 6px 12px; border: 1px solid var(--border); border-radius: 999px;
-    background: var(--panel); color: var(--text); font: inherit; font-size: 13px; cursor: pointer;
-  }
+  #ghost { color: var(--faint); transition: color .15s; }
+  #ghost.personal { color: var(--personal); }
+  #ghost.appear { animation: appear .16s ease-out; }
+  #input { width: 100%; height: 100%; resize: none; outline: none; background: transparent; color: var(--text); caret-color: var(--accent); }
+  #input::placeholder { color: var(--faint); }
+  .composer-foot { display: flex; align-items: center; justify-content: space-between; height: 52px; padding: 0 12px 0 16px; }
+  .hints { color: var(--faint); font-size: 12px; white-space: nowrap; overflow: hidden; }
+  kbd { font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 5px; padding: 1px 5px; margin: 0 3px 0 10px; }
+  kbd:first-child { margin-left: 0; }
+  .primary { border: 0; border-radius: 9px; padding: 7px 16px; background: var(--accent); color: #fff; font-weight: 600; font-size: 14px; transition: opacity .15s; }
+  .primary:disabled { opacity: .4; cursor: default; }
+
+  #insight { display: flex; align-items: center; gap: 8px; height: 40px; margin-top: 10px; padding: 0 4px; font-size: 13px; color: var(--muted); }
+  #insight-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #insight .badge { flex: none; display: none; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 600; }
+  #insight.personal .badge { display: inline-block; }
+  #insight.error { color: var(--error); }
+  #latency { flex: none; width: 56px; text-align: right; color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
+
+  .examples { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; font-size: 13px; color: var(--muted); }
+  .examples button { padding: 5px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--card); font-size: 13px; }
   .examples button:hover { border-color: var(--accent); }
+
+  .settings { margin-top: 22px; font-size: 13px; color: var(--muted); }
+  .settings summary { cursor: pointer; width: fit-content; }
+  .settings .fields { display: flex; flex-wrap: wrap; gap: 28px; margin-top: 14px; }
+  .settings label { display: flex; flex-direction: column; gap: 6px; }
+  .settings input[type=range] { width: 220px; accent-color: var(--accent); }
+  .settings input[type=number] { width: 88px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--card); color: var(--text); font: inherit; }
+
+  @keyframes appear { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes rise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
 </head>
 <body>
 <main>
   <h1>Prompt autocomplete</h1>
-  <p id="model-info">Loading model info…</p>
+  <p class="lede">Suggests the rest of your prompt once it is confident, and learns from the prompts you send. <span id="model-info"></span></p>
 
-  <div class="editor">
-    <div class="mirror" id="mirror" aria-hidden="true"><span id="typed"></span><span id="ghost"></span></div>
-    <textarea id="input" spellcheck="false" autocomplete="off" autofocus
-      aria-label="Prompt" aria-describedby="status"
-      placeholder="Start typing a coding prompt…"></textarea>
-  </div>
-  <div class="hint">
-    <span><kbd>Tab</kbd> accept &nbsp; <kbd>Esc</kbd> dismiss &nbsp; <kbd>Enter</kbd> send &nbsp; <kbd>Shift</kbd>+<kbd>Enter</kbd> new line</span>
-    <span id="status" role="status" aria-live="polite"></span>
-  </div>
+  <section class="card" aria-label="Prompts">
+    <div class="card-head">
+      <h2>Sent prompts</h2>
+      <div class="actions">
+        <label class="switch">
+          <input type="checkbox" id="use-learned" role="switch" checked>
+          <span class="track"></span><span>Learn from these</span>
+        </label>
+        <button type="button" class="link" id="forget">Forget all</button>
+      </div>
+    </div>
+    <ol id="history" aria-label="Sent prompts"></ol>
+    <div class="composer">
+      <div class="editor">
+        <div class="mirror" id="mirror" aria-hidden="true"><span id="typed"></span><span id="ghost"></span></div>
+        <textarea id="input" spellcheck="false" autocomplete="off" autofocus
+          aria-label="Prompt" aria-describedby="insight-text" placeholder="Type a prompt…"></textarea>
+      </div>
+      <div class="composer-foot">
+        <span class="hints"><kbd>Tab</kbd>accept<kbd>Esc</kbd>dismiss<kbd>Enter</kbd>send</span>
+        <button type="button" class="primary" id="send" disabled>Send</button>
+      </div>
+    </div>
+  </section>
 
-  <div class="memory">
-    <button type="button" id="send">Send</button>
-    <label><input type="checkbox" id="use-memory" checked> Suggest from memory</label>
-    <span id="memory-count"></span>
-    <button type="button" id="forget">Forget all</button>
-  </div>
-  <ol id="sent" reversed aria-label="Prompts sent in this session"></ol>
-
-  <div class="controls">
-    <label>Suggestion length (tokens)
-      <input type="number" id="max-tokens" min="1" max="64" value="12">
-    </label>
-    <label>Temperature <span id="temperature-value">0.20</span>
-      <input type="range" id="temperature" min="0" max="1.5" step="0.05" value="0.2">
-    </label>
-    <label>Top-k
-      <input type="number" id="top-k" min="1" max="200" value="5">
-    </label>
+  <div id="insight" role="status" aria-live="polite">
+    <span class="badge">Personal</span>
+    <span id="insight-text"></span>
+    <span id="latency"></span>
   </div>
 
   <div class="examples">
-    <h2>Try a prompt</h2>
+    <span>Try</span>
     <button type="button">Write a function that</button>
     <button type="button">Refactor the</button>
-    <button type="button">Add unit tests for</button>
-    <button type="button">Fix the bug where</button>
-    <button type="button">Create a REST API endpoint</button>
+    <button type="button">What is the</button>
+    <button type="button">How do I</button>
   </div>
+
+  <details class="settings">
+    <summary>Settings</summary>
+    <div class="fields">
+      <label>Confidence needed to suggest: <span id="confidence-value">50%</span>
+        <input type="range" id="confidence" min="0" max="0.9" step="0.05" value="0.5">
+      </label>
+      <label>Longest suggestion (tokens)
+        <input type="number" id="max-tokens" min="1" max="64" value="16">
+      </label>
+    </div>
+  </details>
 </main>
 
 <script>
-const input = document.getElementById("input");
-const mirror = document.getElementById("mirror");
-const typed = document.getElementById("typed");
-const ghost = document.getElementById("ghost");
-const statusLine = document.getElementById("status");
-const maxTokens = document.getElementById("max-tokens");
-const temperature = document.getElementById("temperature");
-const temperatureValue = document.getElementById("temperature-value");
-const topK = document.getElementById("top-k");
-const useMemory = document.getElementById("use-memory");
-const memoryCount = document.getElementById("memory-count");
-const sentList = document.getElementById("sent");
+const $ = (id) => document.getElementById(id);
+const input = $("input"), mirror = $("mirror"), typed = $("typed"), ghost = $("ghost");
+const historyList = $("history"), sendButton = $("send"), useLearned = $("use-learned");
+const insight = $("insight"), insightText = $("insight-text"), latency = $("latency");
+const confidence = $("confidence"), maxTokens = $("max-tokens");
 
-const DEBOUNCE_MS = 200;
+const DEBOUNCE_MS = 110;
 const MIN_CHARS = 3;
-const SENT_SHOWN = 5;
+const IDLE_HINT = "The model only suggests when it is confident. Send a prompt and it learns from it.";
+
+let recentPrompts = 3;     // how many sent prompts the server adapts the model to
+let sent = [];             // [{text, state: "learning" | "learned" | "short" | "failed", ms}]
+let suggestion = null;     // {text, completion, personal, base}: what to show after "text"
 let timer = null;
-let inFlight = null;   // AbortController of the request being waited on
-
-function setStatus(message, isError = false) {
-  statusLine.textContent = message;
-  statusLine.classList.toggle("error", isError);
-}
-
-function setGhost(text, source = "model") {
-  typed.textContent = input.value;
-  ghost.textContent = text;
-  ghost.classList.toggle("from-memory", source === "memory");
-  mirror.scrollTop = input.scrollTop;
-}
-
-function setMemoryCount(entries) {
-  memoryCount.textContent = entries + (entries === 1 ? " prompt remembered" : " prompts remembered");
-}
+let inFlight = null;       // AbortController of the request being waited on
 
 async function postJson(path, payload, signal) {
   const response = await fetch(path, {
@@ -168,10 +188,64 @@ async function postJson(path, payload, signal) {
   return body;
 }
 
-function clampedInt(element, fallback) {
-  const value = Math.round(Number(element.value));
-  if (!Number.isFinite(value)) return fallback;
-  return Math.min(Number(element.max), Math.max(Number(element.min), value));
+const caretAtEnd = () => input.selectionStart === input.value.length && input.selectionEnd === input.value.length;
+const firstLine = (text) => text.split("\n")[0];
+const quote = (text) => "\u201c" + text.trim() + "\u201d";
+const words = (text) => text.toLowerCase().match(/[a-z0-9]{3,}/g) || [];
+
+// A suggestion counts as personal when learning changed it and it reuses a
+// word from a prompt the model is currently adapted to. Learning also nudges
+// unrelated suggestions slightly; those are not presented as learned.
+function isPersonal(text, completion, baseCompletion) {
+  if (!completion || completion === baseCompletion) return false;
+  const lastWord = text.slice(text.search(/\S*$/));
+  const suggested = new Set(words(lastWord + completion));
+  return sent.slice(-recentPrompts)
+    .filter((entry) => entry.state === "learned")
+    .some((entry) => words(entry.text).some((word) => suggested.has(word)));
+}
+
+// What is left of the current suggestion given what has been typed since it
+// arrived. Typing along a suggestion keeps it in place instead of asking again.
+function remainingSuggestion() {
+  if (!suggestion || !caretAtEnd()) return "";
+  const full = suggestion.text + suggestion.completion;
+  const value = input.value;
+  return value.length >= suggestion.text.length && value.length < full.length && full.startsWith(value)
+    ? full.slice(value.length) : "";
+}
+
+function render({ fresh = false } = {}) {
+  const remaining = remainingSuggestion();
+  typed.textContent = input.value;
+  ghost.textContent = remaining;
+  ghost.classList.toggle("personal", Boolean(remaining) && suggestion.personal);
+  if (fresh && remaining) {
+    ghost.classList.remove("appear");
+    void ghost.offsetWidth;   // restart the fade-in
+    ghost.classList.add("appear");
+  }
+  mirror.scrollTop = input.scrollTop;
+  sendButton.disabled = !input.value.trim();
+  return remaining;
+}
+
+function setInsight(text, { personal = false, error = false } = {}) {
+  insightText.textContent = text;
+  insight.classList.toggle("personal", personal);
+  insight.classList.toggle("error", error);
+}
+
+function describeSuggestion() {
+  if (!suggestion) return;
+  if (!suggestion.completion) {
+    setInsight("Not confident enough to suggest anything here yet.");
+  } else if (suggestion.personal) {
+    setInsight("Learned from your prompts. Without them: "
+      + (suggestion.base ? quote(suggestion.base) : "no suggestion") + ".", { personal: true });
+  } else {
+    setInsight(useLearned.checked ? "A general suggestion, not yet shaped by your prompts." : "Learning is off: this is the model as trained.");
+  }
 }
 
 function cancelPending() {
@@ -180,67 +254,114 @@ function cancelPending() {
   inFlight = null;
 }
 
-function scheduleCompletion() {
+function onEdit() {
+  if (render()) return;   // still typing along the current suggestion
+  suggestion = null;
   cancelPending();
-  setGhost("");
-  const caretAtEnd = input.selectionStart === input.value.length && input.selectionEnd === input.value.length;
-  if (input.value.trim().length < MIN_CHARS || !caretAtEnd) {
-    setStatus("");
+  if (input.value.trim().length < MIN_CHARS || !caretAtEnd()) {
+    setInsight(IDLE_HINT);
+    latency.textContent = "";
     return;
   }
-  timer = setTimeout(requestCompletion, DEBOUNCE_MS);
+  timer = setTimeout(requestSuggestion, DEBOUNCE_MS);
 }
 
-async function requestCompletion() {
+async function requestSuggestion() {
   const text = input.value;
   const controller = new AbortController();
   inFlight = controller;
-  setStatus("Thinking…");
+  const request = {
+    text,
+    max_new_tokens: Math.min(64, Math.max(1, Math.round(Number(maxTokens.value)) || 16)),
+    temperature: 0,
+    min_confidence: Number(confidence.value),
+  };
+  const learning = useLearned.checked && sent.some((entry) => entry.state === "learned");
   try {
-    const body = await postJson("/complete", {
-      text,
-      max_new_tokens: clampedInt(maxTokens, 12),
-      temperature: Number(temperature.value),
-      top_k: clampedInt(topK, 5),
-      use_memory: useMemory.checked,
-    }, controller.signal);
+    // Ask the trained model as well, so the page can show what learning changed.
+    const [mine, base] = await Promise.all([
+      postJson("/complete", { ...request, use_learned: useLearned.checked }, controller.signal),
+      learning ? postJson("/complete", { ...request, use_learned: false }, controller.signal) : null,
+    ]);
     if (input.value !== text) return;   // the text moved on while we waited
-    setGhost(body.completion, body.source);
-    if (!body.completion) setStatus("No suggestion");
-    else if (body.source === "memory") setStatus("From memory");
-    else setStatus("Model · " + body.tokens + " tokens · " + Math.round(body.ms) + " ms");
+    const completion = firstLine(mine.completion);
+    const baseCompletion = base ? firstLine(base.completion) : completion;
+    suggestion = { text, completion, base: baseCompletion, personal: isPersonal(text, completion, baseCompletion) };
+    render({ fresh: true });
+    describeSuggestion();
+    latency.textContent = Math.round(mine.ms) + " ms";
   } catch (error) {
-    if (error.name === "AbortError") return;
-    setStatus(error.message || "Could not reach the server", true);
+    if (error.name !== "AbortError") setInsight(error.message || "Could not reach the server.", { error: true });
   } finally {
     if (inFlight === controller) inFlight = null;
   }
 }
 
-// Sending a prompt is what teaches the memory: it is stored on the server and
-// suggested the next time the same words are typed.
+function renderHistory() {
+  historyList.classList.toggle("paused", !useLearned.checked);
+  if (!sent.length) {
+    historyList.innerHTML = '<li class="empty">Prompts you send appear here.<br>The model learns from the most recent ' + recentPrompts + ".</li>";
+    return;
+  }
+  const firstActive = sent.length - recentPrompts;
+  historyList.replaceChildren(...sent.map((entry, index) => {
+    const item = document.createElement("li");
+    const prompt = document.createElement("span");
+    const state = document.createElement("span");
+    prompt.className = "prompt";
+    prompt.textContent = entry.text;
+    state.className = "state";
+    if (entry.state === "learning") {
+      item.className = "learning";
+      state.innerHTML = '<span class="spinner"></span>Learning';
+    } else if (entry.state === "failed") {
+      item.className = "failed";
+      state.textContent = "Not learned";
+    } else if (entry.state === "short") {
+      item.className = "faded";
+      state.textContent = "Too short";
+    } else if (index < firstActive) {
+      item.className = "faded";
+      state.textContent = "Faded";
+    } else {
+      state.textContent = "\u2713 Learned" + (entry.ms ? " in " + (entry.ms / 1000).toFixed(1) + " s" : "");
+    }
+    item.append(prompt, state);
+    return item;
+  }));
+  historyList.scrollTop = historyList.scrollHeight;
+}
+
+// Sending a prompt is what teaches the model: the server fine-tunes its working
+// copy on the most recent sent prompts before answering.
 async function sendPrompt() {
   const text = input.value.trim();
   if (!text) return;
   cancelPending();
+  const entry = { text, state: "learning" };
+  sent = sent.filter((earlier) => earlier.text !== text).concat(entry);
+  input.value = "";
+  suggestion = null;
+  render();
+  renderHistory();
+  setInsight("Learning from what you sent…");
+  latency.textContent = "";
+  input.focus();
   try {
     const body = await postJson("/remember", { text });
-    setMemoryCount(body.memory_entries);
-    const item = document.createElement("li");
-    item.textContent = text;
-    sentList.prepend(item);
-    while (sentList.children.length > SENT_SHOWN) sentList.lastElementChild.remove();
-    input.value = "";
-    setGhost("");
-    setStatus(body.remembered ? "Sent and remembered" : "Sent (too short to remember)");
+    entry.state = body.remembered ? "learned" : "short";
+    entry.ms = body.remembered ? body.learning.ms : null;
+    setInsight(body.remembered ? "Learned. Start typing something similar." : "That prompt was too short to learn from.");
   } catch (error) {
-    setStatus(error.message || "Could not reach the server", true);
+    entry.state = "failed";
+    setInsight(error.message || "Could not reach the server.", { error: true });
   }
-  input.focus();
+  renderHistory();
+  if (input.value) onEdit();
 }
 
-input.addEventListener("input", scheduleCompletion);
-input.addEventListener("click", scheduleCompletion);
+input.addEventListener("input", onEdit);
+input.addEventListener("click", onEdit);
 input.addEventListener("scroll", () => { mirror.scrollTop = input.scrollTop; });
 input.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
@@ -250,54 +371,61 @@ input.addEventListener("keydown", (event) => {
     event.preventDefault();
     input.value += ghost.textContent;
     input.scrollTop = input.scrollHeight;
-    scheduleCompletion();
+    onEdit();
   } else if (event.key === "Escape" && (ghost.textContent || inFlight)) {
     event.preventDefault();
     cancelPending();
-    setGhost("");
-    setStatus("");
+    suggestion = null;
+    render();
+    setInsight(IDLE_HINT);
   } else if (event.key.startsWith("Arrow") || event.key === "Home" || event.key === "End") {
-    // The caret may leave the end of the text; re-evaluate after it moves.
-    setTimeout(scheduleCompletion, 0);
+    setTimeout(onEdit, 0);   // the caret may have left the end of the text
   }
 });
 
-temperature.addEventListener("input", () => {
-  temperatureValue.textContent = Number(temperature.value).toFixed(2);
-});
-for (const control of [maxTokens, temperature, topK, useMemory]) {
-  control.addEventListener("change", scheduleCompletion);
+function refresh() {
+  suggestion = null;
+  render();
+  onEdit();
 }
-document.getElementById("send").addEventListener("click", sendPrompt);
-document.getElementById("forget").addEventListener("click", async () => {
+
+sendButton.addEventListener("click", sendPrompt);
+useLearned.addEventListener("change", () => { renderHistory(); refresh(); });
+maxTokens.addEventListener("change", refresh);
+confidence.addEventListener("input", () => {
+  $("confidence-value").textContent = Math.round(Number(confidence.value) * 100) + "%";
+});
+confidence.addEventListener("change", refresh);
+$("forget").addEventListener("click", async () => {
   try {
-    const body = await postJson("/forget", {});
-    setMemoryCount(body.memory_entries);
-    sentList.replaceChildren();
-    setStatus("Memory cleared");
-    scheduleCompletion();
+    await postJson("/forget", {});
+    sent = [];
+    renderHistory();
+    refresh();
+    if (!input.value) setInsight("Forgotten. The model is back to how it was trained.");
   } catch (error) {
-    setStatus(error.message || "Could not reach the server", true);
+    setInsight(error.message || "Could not reach the server.", { error: true });
   }
+  input.focus();
 });
 for (const button of document.querySelectorAll(".examples button")) {
   button.addEventListener("click", () => {
     input.value = button.textContent;
     input.focus();
     input.setSelectionRange(input.value.length, input.value.length);
-    scheduleCompletion();
+    refresh();
   });
 }
 
+setInsight(IDLE_HINT);
+renderHistory();
 fetch("/info").then((response) => response.json()).then((info) => {
-  const parts = [(info.parameters / 1e6).toFixed(1) + "M parameters"];
-  if (info.val_loss != null) parts.push("validation loss " + info.val_loss.toFixed(2) + " (perplexity " + info.val_ppl.toFixed(1) + ")");
-  if (info.step != null) parts.push("step " + info.step.toLocaleString());
-  parts.push("context " + info.block_size + " tokens");
-  document.getElementById("model-info").textContent = parts.join(" · ");
-  setMemoryCount(info.memory_entries);
+  $("model-info").textContent = (info.parameters / 1e6).toFixed(1) + "M parameters, running locally.";
+  recentPrompts = info.recent_prompts;
+  sent = info.sent.map((text) => ({ text, state: "learned" }));
+  renderHistory();
 }).catch(() => {
-  document.getElementById("model-info").textContent = "Could not load model info.";
+  setInsight("Could not reach the server.", { error: true });
 });
 </script>
 </body>

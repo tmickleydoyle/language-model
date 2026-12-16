@@ -4,8 +4,9 @@
 Loads a checkpoint trained by train_autocomplete.py and answers completion
 requests from ui/autocomplete.html. Standard library only; binds to localhost.
 
-Prompts sent from the UI are remembered (see TypedMemory) and suggested before
-the model is asked, so the page learns what you type without any training.
+Prompts sent from the UI are learned straight away: a working copy of the
+model is fine-tuned on the most recent ones (see RecentLearner), so patterns
+you just typed show up in later suggestions, also in different wording.
 
 Usage:
   python scripts/serve_autocomplete.py --checkpoint autocomplete_model_small/best_model.pth
@@ -13,6 +14,7 @@ Usage:
 """
 
 import argparse
+import copy
 import json
 import logging
 import math
@@ -22,9 +24,10 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import torch
+import torch.nn.functional as F
 
 PROJECT_ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
@@ -43,30 +46,23 @@ TOKENIZER_PATH = PROJECT_ROOT / "models" / "tokenizer_autocomplete_16k"
 DEFAULT_CHECKPOINT = PROJECT_ROOT / "autocomplete_model" / "best_model.pth"
 UI_FILE = PROJECT_ROOT / "ui" / "autocomplete.html"
 # Under data/, which is gitignored: typed prompts are private.
-DEFAULT_MEMORY_FILE = PROJECT_ROOT / "data" / "typed_memory.jsonl"
+DEFAULT_SENT_FILE = PROJECT_ROOT / "data" / "sent_prompts.jsonl"
 
 MAX_TEXT_CHARS = 20_000
 MAX_NEW_TOKENS = 64
 MAX_TEMPERATURE = 2.0
 MAX_BODY_BYTES = 1_000_000
+SENT_SHOWN = 20  # sent prompts listed by /info for the page to display
 
 
-class TypedMemory:
-    """Prompts the user has sent, suggested again when they start retyping them.
+class SentPrompts:
+    """The prompts the user has sent, oldest first.
 
-    This is how the UI learns in real time: a prompt is stored once and is
-    available immediately, with no gradient step and no effect on the model.
-    A suggestion is made when the text being typed ends with the beginning of
-    some part of a remembered prompt; the longest such match wins, then the
-    most recent prompt.
-
-    Entries are kept in a JSONL file with the same {"text": ...} records as the
-    training corpora, so they survive restarts and can be trained on later.
+    Kept in a JSONL file with the same {"text": ...} records as the training
+    corpora, so they survive restarts and can be trained on later.
     """
 
-    MIN_MATCH_CHARS = 8
-    MATCH_WINDOW_CHARS = 200
-    MAX_SUGGESTION_CHARS = 120
+    MIN_CHARS = 8
     MAX_ENTRIES = 5000
 
     def __init__(self, path: Optional[Path] = None) -> None:
@@ -81,9 +77,9 @@ class TypedMemory:
         return len(self._entries)
 
     def add(self, text: str) -> bool:
-        """Remember a prompt; returns False if it is too short to be useful."""
+        """Record a prompt; returns False if it is too short to learn from."""
         text = text.strip()
-        if len(text) < self.MIN_MATCH_CHARS:
+        if len(text) < self.MIN_CHARS:
             return False
         with self._lock:
             if text in self._entries:
@@ -93,28 +89,16 @@ class TypedMemory:
             self._save()
         return True
 
+    def recent(self, count: int) -> List[str]:
+        """The ``count`` most recently sent prompts, oldest first."""
+        with self._lock:
+            return self._entries[-count:]
+
     def clear(self) -> None:
         """Forget everything."""
         with self._lock:
             self._entries = []
             self._save()
-
-    def suggest(self, text: str) -> Optional[str]:
-        """Continuation of ``text`` from a remembered prompt, if one matches."""
-        lowered = text.lower()
-        first = max(0, len(text) - self.MATCH_WINDOW_CHARS)
-        with self._lock:
-            entries = list(reversed(self._entries))
-        # Earlier starts are longer matches, so the first hit is the best one.
-        for start in range(first, len(text) - self.MIN_MATCH_CHARS + 1):
-            if not _starts_word(text, start):
-                continue
-            suffix = lowered[start:]
-            for entry in entries:
-                continuation = _continuation(entry, suffix)
-                if continuation:
-                    return continuation[: self.MAX_SUGGESTION_CHARS]
-        return None
 
     def _save(self) -> None:
         if self.path is None:
@@ -127,23 +111,6 @@ class TypedMemory:
         os.replace(tmp_path, self.path)
 
 
-def _starts_word(text: str, index: int) -> bool:
-    """Whether a word begins at ``index`` (matches never start mid-word)."""
-    return not text[index].isspace() and (index == 0 or text[index - 1].isspace())
-
-
-def _continuation(entry: str, lowered_suffix: str) -> Optional[str]:
-    """What follows ``lowered_suffix`` in ``entry``, matched at a word start."""
-    lowered_entry = entry.lower()
-    at = lowered_entry.find(lowered_suffix)
-    while at >= 0:
-        end = at + len(lowered_suffix)
-        if _starts_word(entry, at) and end < len(entry):
-            return entry[end:]
-        at = lowered_entry.find(lowered_suffix, at + 1)
-    return None
-
-
 class Completer:
     """A loaded model and its tokenizer."""
 
@@ -153,8 +120,10 @@ class Completer:
         self.model = model.eval()
         self.tokenizer = tokenizer
         self.info = info
-        # The server is threaded, the model is not: one generation at a time.
-        self._lock = threading.Lock()
+        self._token_text: Optional[List[str]] = None
+        # The server is threaded, the model is not: one generation or weight
+        # update at a time.
+        self.lock = threading.Lock()
 
     @classmethod
     def load(
@@ -196,31 +165,44 @@ class Completer:
         max_new_tokens: int = 12,
         temperature: float = 0.2,
         top_k: int = 5,
+        min_confidence: float = 0.0,
     ) -> Dict[str, Any]:
-        """Continue ``text``; a temperature of 0 picks the most likely token."""
-        # A prompt ending in spaces tokenizes to a lone space token the model
-        # never saw before a word (training text has the space fused to the
-        # next word). Complete the text without them and drop the space the
-        # model then supplies itself.
-        stripped = text.rstrip(" ")
-        typed_spaces = len(text) - len(stripped)
+        """Continue ``text``; a temperature of 0 picks the most likely token.
+
+        The model reads the text up to its last word boundary and is then only
+        allowed tokens that spell out what was typed after it. A half-typed
+        word ("capital o") or a trailing space would otherwise reach the model
+        as token sequences that never occur in training text, where a word and
+        the space before it are one token.
+
+        With ``min_confidence`` above 0 the suggestion is the most likely
+        continuation, cut off before the first token the model gives less than
+        that probability and then back to a whole word. An unsure model
+        suggests little or nothing; what it has learned well comes out in full.
+        """
+        context, required = split_typed_text(text)
+        healing_tokens = len(self.tokenizer.encode(required)) if required else 0
+        total_new_tokens = max_new_tokens + healing_tokens
 
         block_size = self.model.config.block_size
-        prompt_ids = [self.tokenizer.BOS_TOKEN_ID] + self.tokenizer.encode(stripped)
+        prompt_ids = [self.tokenizer.BOS_TOKEN_ID] + self.tokenizer.encode(context)
         # Keep the newest tokens and leave room to generate inside the context.
-        prompt_ids = prompt_ids[-(block_size - max_new_tokens) :]
+        prompt_ids = prompt_ids[-(block_size - total_new_tokens) :]
 
         if temperature <= 0:
             temperature, top_k = 1.0, 1
 
+        guide = _Guide(self, len(prompt_ids), required, min_confidence)
         device = next(self.model.parameters()).device
         start = time.perf_counter()
-        with self._lock:
+        with self.lock:
             output = self.model.generate(
                 torch.tensor([prompt_ids], dtype=torch.long, device=device),
-                max_new_tokens=max_new_tokens,
+                max_new_tokens=total_new_tokens,
                 temperature=temperature,
                 top_k=top_k,
+                logits_processor=guide,
+                eos_token_id=self.tokenizer.EOS_TOKEN_ID,
             )
         elapsed_ms = (time.perf_counter() - start) * 1000
 
@@ -232,16 +214,222 @@ class Completer:
         # right bytes in context.
         prefix = self.tokenizer.decode(prompt_ids, skip_special_tokens=True)
         full = self.tokenizer.decode(prompt_ids + new_ids, skip_special_tokens=True)
-        completion = full[len(prefix) :]
-
-        leading_spaces = len(completion) - len(completion.lstrip(" "))
-        completion = completion[min(typed_spaces, leading_spaces) :]
+        generated = full[len(prefix) :]
+        # Nothing to suggest if the model could not spell out what was typed.
+        completion = (
+            generated[len(required) :] if generated.startswith(required) else ""
+        )
+        if guide.stopped_mid_word:
+            # Do not leave half a word the model was unsure how to finish.
+            completion = completion[: max(completion.rfind(" "), 0)]
 
         return {
             "completion": completion,
             "tokens": len(new_ids),
             "ms": round(elapsed_ms, 1),
+            "confidence": (
+                round(min(guide.confidences), 3) if guide.confidences else None
+            ),
         }
+
+    def token_texts(self) -> List[str]:
+        """The text of every token id (decoded once, on first use)."""
+        if self._token_text is None:
+            special = {self.tokenizer.BOS_TOKEN_ID, self.tokenizer.EOS_TOKEN_ID}
+            self._token_text = [
+                "" if token_id in special else self.tokenizer.decode([token_id])
+                for token_id in range(self.model.config.vocab_size)
+            ]
+        return self._token_text
+
+
+class _Guide:
+    """Steers one generation: spell out the typed text, then stop when unsure.
+
+    Used as the model's logits processor. ``confidences`` collects the
+    probability of every token it let through.
+    """
+
+    def __init__(
+        self,
+        completer: Completer,
+        prompt_len: int,
+        required: str,
+        min_confidence: float,
+    ) -> None:
+        self.token_texts = completer.token_texts()
+        self.eos_token_id = completer.tokenizer.EOS_TOKEN_ID
+        self.prompt_len = prompt_len
+        self.required = required
+        self.min_confidence = min_confidence
+        self.confidences: List[float] = []
+        self.stopped_mid_word = False
+
+    def __call__(self, idx: torch.Tensor, logits: torch.Tensor) -> torch.Tensor:
+        generated = "".join(
+            self.token_texts[i] for i in idx[0, self.prompt_len :].tolist()
+        )
+        remaining = self.required[len(generated) :]
+        if remaining:
+            logits = self._spell(logits, remaining)
+        if self.min_confidence <= 0:
+            return logits
+
+        probability, token_id = F.softmax(logits[0], dim=-1).max(dim=-1)
+        token_text = self.token_texts[int(token_id)]
+        if probability.item() < self.min_confidence:
+            self.stopped_mid_word = token_text[:1].isalnum()
+            token_id = torch.tensor(self.eos_token_id)
+        elif len(token_text) > len(remaining):
+            # Only characters beyond what was typed are predictions.
+            self.confidences.append(probability.item())
+        only = torch.full_like(logits, float("-inf"))
+        only[:, int(token_id)] = 0.0
+        return only
+
+    def _spell(self, logits: torch.Tensor, remaining: str) -> torch.Tensor:
+        """Allow only tokens that continue the characters still to be spelled."""
+        # A token may finish the remaining characters (and run past them) or
+        # cover only the first part of them.
+        allowed = [
+            token_id
+            for token_id, token_text in enumerate(self.token_texts)
+            if token_text
+            and (token_text.startswith(remaining) or remaining.startswith(token_text))
+        ]
+        if not allowed:
+            return logits
+        constrained = torch.full_like(logits, float("-inf"))
+        constrained[:, allowed] = logits[:, allowed]
+        return constrained
+
+
+def split_typed_text(text: str) -> Tuple[str, str]:
+    """Split typed text at its last word boundary.
+
+    Returns (context, required): the part the model reads, and the characters
+    typed after it that the model's continuation has to start with.
+    """
+    cut = len(text)
+    while cut > 0 and not text[cut - 1].isspace():
+        cut -= 1
+    context = text[:cut].rstrip(" ")
+    return context, text[len(context) :]
+
+
+class RecentLearner:
+    """Keeps a working copy of the model adapted to recently sent prompts.
+
+    This is dynamic evaluation: every time the recent prompts change, the copy
+    restarts from the trained weights and is fine-tuned on them for a few
+    steps. Because it always restarts from the same weights, changes cannot
+    accumulate, a prompt stops influencing suggestions once it leaves the
+    recent window, and forgetting is a reset.
+
+    Fine-tuning on a handful of sentences pulls the whole model towards them,
+    so two things hold it back: training stops as soon as the prompts are
+    learned, and a distillation term keeps the copy's predictions close to the
+    original model's on text sampled from that model. Even so each learned
+    prompt costs some accuracy elsewhere, which is why the window is small.
+    """
+
+    RECENT_PROMPTS = 3
+    LEARNING_RATE = 1e-3
+    MAX_STEPS = 30
+    TARGET_LOSS = 0.5  # mean loss per token at which the prompts count as learned
+    ANCHOR_SEQUENCES = 16
+    ANCHOR_TOKENS = 32
+    ANCHOR_WEIGHT = 4.0
+
+    def __init__(self, base: Completer) -> None:
+        self.base = base
+        self.adapted = Completer(copy.deepcopy(base.model), base.tokenizer, base.info)
+
+        model = base.model
+        device = next(model.parameters()).device
+        start = torch.full(
+            (self.ANCHOR_SEQUENCES, 1),
+            base.tokenizer.BOS_TOKEN_ID,
+            dtype=torch.long,
+            device=device,
+        )
+        length = min(self.ANCHOR_TOKENS, model.config.block_size - 1)
+        # generate() runs in inference mode; clone to use the tokens in training.
+        self._anchor = model.generate(start, max_new_tokens=length, top_k=50).clone()
+        with torch.no_grad():
+            anchor_logits, _ = model(self._anchor[:, :-1])
+        self._anchor_log_probs = F.log_softmax(anchor_logits.float(), dim=-1)
+
+    def reset(self) -> None:
+        """Drop everything learned: the working copy equals the trained model."""
+        with self.adapted.lock:
+            self.adapted.model.load_state_dict(self.base.model.state_dict())
+
+    def learn(self, prompts: List[str]) -> Dict[str, Any]:
+        """Re-adapt the working copy to ``prompts`` (the recent window)."""
+        start = time.perf_counter()
+        model = self.adapted.model
+        steps = 0
+        with self.adapted.lock:
+            model.load_state_dict(self.base.model.state_dict())
+            if prompts:
+                inputs, targets = self._batch(prompts)
+                optimizer = torch.optim.AdamW(
+                    model.parameters(), lr=self.LEARNING_RATE, weight_decay=0.0
+                )
+                model.train()
+                while steps < self.MAX_STEPS:
+                    _, loss = model(inputs, targets)
+                    if loss.item() <= self.TARGET_LOSS:
+                        break
+                    loss = loss + self.ANCHOR_WEIGHT * self._drift(model)
+                    optimizer.zero_grad()
+                    loss.backward()
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                    optimizer.step()
+                    steps += 1
+                model.eval()
+        return {
+            "prompts": len(prompts),
+            "steps": steps,
+            "ms": round((time.perf_counter() - start) * 1000, 1),
+        }
+
+    def _batch(self, prompts: List[str]) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Pad the prompts into one batch; padded positions carry no loss."""
+        tokenizer = self.base.tokenizer
+        block_size = self.base.model.config.block_size
+        sequences = [
+            ([tokenizer.BOS_TOKEN_ID] + tokenizer.encode(prompt))[:block_size]
+            + [tokenizer.EOS_TOKEN_ID]
+            for prompt in prompts
+        ]
+        width = max(len(sequence) for sequence in sequences) - 1
+        device = next(self.base.model.parameters()).device
+        inputs = torch.full(
+            (len(sequences), width),
+            tokenizer.EOS_TOKEN_ID,
+            dtype=torch.long,
+            device=device,
+        )
+        targets = torch.full(
+            (len(sequences), width), -100, dtype=torch.long, device=device
+        )
+        for row, sequence in enumerate(sequences):
+            inputs[row, : len(sequence) - 1] = torch.tensor(sequence[:-1])
+            targets[row, : len(sequence) - 1] = torch.tensor(sequence[1:])
+        return inputs, targets
+
+    def _drift(self, model: ModernGPTLanguageModel) -> torch.Tensor:
+        """How far the copy's predictions on the anchor text are from the original's."""
+        logits, _ = model(self._anchor[:, :-1])
+        divergence = F.kl_div(
+            F.log_softmax(logits.float(), dim=-1),
+            self._anchor_log_probs,
+            log_target=True,
+            reduction="batchmean",
+        )
+        return divergence / self._anchor_log_probs.shape[1]
 
 
 def parse_request(payload: Any) -> Dict[str, Any]:
@@ -273,16 +461,25 @@ def parse_request(payload: Any) -> Dict[str, Any]:
     if type(top_k) is not int or top_k < 1:
         raise ValueError("'top_k' must be a positive integer")
 
-    use_memory = payload.get("use_memory", True)
-    if not isinstance(use_memory, bool):
-        raise ValueError("'use_memory' must be true or false")
+    min_confidence = payload.get("min_confidence", 0.0)
+    if (
+        isinstance(min_confidence, bool)
+        or not isinstance(min_confidence, (int, float))
+        or not 0 <= min_confidence <= 1
+    ):
+        raise ValueError("'min_confidence' must be a number from 0 to 1")
+
+    use_learned = payload.get("use_learned", True)
+    if not isinstance(use_learned, bool):
+        raise ValueError("'use_learned' must be true or false")
 
     return {
         "text": text,
         "max_new_tokens": max_new_tokens,
         "temperature": float(temperature),
         "top_k": top_k,
-        "use_memory": use_memory,
+        "min_confidence": float(min_confidence),
+        "use_learned": use_learned,
     }
 
 
@@ -299,24 +496,24 @@ def parse_remember_request(payload: Any) -> str:
 
 
 def suggest(
-    completer: Completer, memory: TypedMemory, use_memory: bool, **generation: Any
+    learner: RecentLearner, use_learned: bool, **generation: Any
 ) -> Dict[str, Any]:
-    """Suggest from memory when a remembered prompt matches, else from the model."""
-    if use_memory:
-        start = time.perf_counter()
-        remembered = memory.suggest(generation["text"])
-        if remembered is not None:
-            return {
-                "completion": remembered,
-                "tokens": 0,
-                "ms": round((time.perf_counter() - start) * 1000, 1),
-                "source": "memory",
-            }
-    return {**completer.complete(**generation), "source": "model"}
+    """Complete with the adapted model, or with the trained model as it was."""
+    completer = learner.adapted if use_learned else learner.base
+    source = "adapted" if use_learned else "base"
+    return {**completer.complete(**generation), "source": source}
 
 
-def make_handler(completer: Completer, memory: TypedMemory, ui_file: Path) -> type:
-    """Build the request handler class bound to one loaded model and memory."""
+def make_handler(learner: RecentLearner, sent: SentPrompts, ui_file: Path) -> type:
+    """Build the request handler class bound to one model and its sent prompts."""
+
+    def info() -> Dict[str, Any]:
+        return {
+            **learner.base.info,
+            "sent_prompts": len(sent),
+            "recent_prompts": learner.RECENT_PROMPTS,
+            "sent": sent.recent(SENT_SHOWN),
+        }
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, status: int, body: bytes, content_type: str) -> None:
@@ -334,7 +531,7 @@ def make_handler(completer: Completer, memory: TypedMemory, ui_file: Path) -> ty
             if self.path in ("/", "/index.html"):
                 self._send(200, ui_file.read_bytes(), "text/html; charset=utf-8")
             elif self.path == "/info":
-                self._send_json(200, {**completer.info, "memory_entries": len(memory)})
+                self._send_json(200, info())
             else:
                 self._send_json(404, {"error": "not found"})
 
@@ -348,15 +545,26 @@ def make_handler(completer: Completer, memory: TypedMemory, ui_file: Path) -> ty
             try:
                 if self.path == "/complete":
                     request = parse_request(self._read_json())
-                    self._send_json(200, suggest(completer, memory, **request))
+                    self._send_json(200, suggest(learner, **request))
                 elif self.path == "/remember":
-                    remembered = memory.add(parse_remember_request(self._read_json()))
+                    remembered = sent.add(parse_remember_request(self._read_json()))
+                    learning = (
+                        learner.learn(sent.recent(learner.RECENT_PROMPTS))
+                        if remembered
+                        else None
+                    )
                     self._send_json(
-                        200, {"remembered": remembered, "memory_entries": len(memory)}
+                        200,
+                        {
+                            "remembered": remembered,
+                            "sent_prompts": len(sent),
+                            "learning": learning,
+                        },
                     )
                 elif self.path == "/forget":
-                    memory.clear()
-                    self._send_json(200, {"memory_entries": 0})
+                    sent.clear()
+                    learner.reset()
+                    self._send_json(200, {"sent_prompts": 0})
                 else:
                     self._send_json(404, {"error": "not found"})
             except (ValueError, UnicodeDecodeError) as error:
@@ -375,10 +583,10 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument(
-        "--memory-file",
+        "--sent-file",
         type=Path,
-        default=DEFAULT_MEMORY_FILE,
-        help="Where sent prompts are remembered between runs",
+        default=DEFAULT_SENT_FILE,
+        help="Where sent prompts are kept between runs",
     )
     parser.add_argument(
         "--device",
@@ -401,13 +609,16 @@ def main() -> None:
         f"(step {completer.info['step']}, val loss {completer.info['val_loss']})"
     )
 
-    memory = TypedMemory(args.memory_file)
+    sent = SentPrompts(args.sent_file)
+    learner = RecentLearner(completer)
+    learning = learner.learn(sent.recent(learner.RECENT_PROMPTS))
     logger.info(
-        f"Remembering sent prompts in {args.memory_file} ({len(memory)} so far)"
+        f"{len(sent)} sent prompts in {args.sent_file}; adapted to the last "
+        f"{learning['prompts']} in {learning['steps']} steps"
     )
 
     server = ThreadingHTTPServer(
-        (args.host, args.port), make_handler(completer, memory, UI_FILE)
+        (args.host, args.port), make_handler(learner, sent, UI_FILE)
     )
     logger.info(f"Autocomplete UI: http://{args.host}:{args.port}")
     try:
