@@ -123,6 +123,13 @@ def parse_args() -> argparse.Namespace:
         "output directory, when it matches the architecture)",
     )
     parser.add_argument(
+        "--init_from",
+        type=str,
+        default=None,
+        help="Start a new run from this checkpoint's weights (fresh optimizer and "
+        "step counter), e.g. to continue a model on different data",
+    )
+    parser.add_argument(
         "--scale",
         choices=list(SCALE_LADDER),
         default=None,
@@ -199,7 +206,13 @@ def main() -> None:
             logger.info("Sample completions:")
             generate_samples(model, tokenizer, SAMPLE_PROMPTS)
 
-    summary = train(config, cfg, resume=args.resume, on_eval=sample_after_eval)
+    summary = train(
+        config,
+        cfg,
+        resume=args.resume,
+        on_eval=sample_after_eval,
+        init_from=args.init_from,
+    )
 
     logger.info("=" * 60)
     logger.info(f"Training finished at step {summary['steps']:,}")

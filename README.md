@@ -110,6 +110,16 @@ command-line flag. The ones that trade speed against memory:
 Training above roughly 5B parameters needs sharded training (FSDP or similar),
 which is not implemented.
 
+### Try a model in the browser
+
+```bash
+python scripts/serve_autocomplete.py --checkpoint autocomplete_model_small/best_model.pth
+# open http://127.0.0.1:8765
+```
+
+Type a prompt and a grey suggestion appears inline; Tab accepts it, Esc dismisses
+it. The server uses only the standard library and binds to localhost.
+
 ## Project Structure
 
 ```
