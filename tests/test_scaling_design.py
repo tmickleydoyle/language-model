@@ -8,10 +8,9 @@ from pathlib import Path
 import pytest
 import torch
 
-from src.config import SCALE_LADDER, Config
-from src.model.classification import create_classification_model
-from src.model import gpt
-from src.model.gpt import MixtureOfExperts, ModernGPTLanguageModel
+from language_model.config import SCALE_LADDER, Config
+from language_model.model import gpt
+from language_model.model.gpt import GPTLanguageModel, MixtureOfExperts
 
 
 def make_config(**overrides) -> Config:
@@ -43,7 +42,7 @@ def randomize(model: torch.nn.Module) -> None:
 class TestPositionalInformation:
     def test_prefix_order_changes_prediction(self):
         """With one layer, only positional encoding can tell prefix orders apart."""
-        model = ModernGPTLanguageModel(make_config(n_layer=1)).eval()
+        model = GPTLanguageModel(make_config(n_layer=1)).eval()
         randomize(model)
         tokens = torch.randint(0, 200, (1, 24))
         shuffled = tokens.clone()
@@ -58,7 +57,7 @@ class TestPositionalInformation:
     @pytest.mark.parametrize("overrides", [{}, MOE])
     def test_future_tokens_do_not_leak(self, overrides):
         """Changing the last token must leave every earlier logit untouched."""
-        model = ModernGPTLanguageModel(make_config(**overrides)).eval()
+        model = GPTLanguageModel(make_config(**overrides)).eval()
         randomize(model)
         tokens = torch.randint(0, 200, (2, 24))
         changed = tokens.clone()
@@ -74,7 +73,7 @@ class TestInitialization:
     def test_weight_scales(self):
         """Only residual output projections are scaled down with depth."""
         config = make_config(n_embd=128, n_layer=8, vocab_size=2000)
-        model = ModernGPTLanguageModel(config)
+        model = GPTLanguageModel(config)
         block = model.blocks[0]
         residual_std = 0.02 / math.sqrt(2 * config.n_layer)
 
@@ -98,7 +97,7 @@ class TestInitialization:
     def test_wide_layers_are_capped_at_fan_in(self):
         """Past ~2500 inputs, std follows 1/sqrt(fan_in) instead of 0.02."""
         config = make_config(n_embd=64, ffn_dim=4096, n_layer=1)
-        model = ModernGPTLanguageModel(config)
+        model = GPTLanguageModel(config)
 
         # down_proj reads the 4096-wide hidden layer and is a residual projection
         expected = 4096**-0.5 / math.sqrt(2)
@@ -108,7 +107,7 @@ class TestInitialization:
     def test_initial_loss_is_near_uniform(self):
         """A fresh model should predict close to the uniform distribution."""
         config = make_config(vocab_size=2000)
-        model = ModernGPTLanguageModel(config)
+        model = GPTLanguageModel(config)
         tokens = torch.randint(0, 2000, (4, 32))
         targets = torch.randint(0, 2000, (4, 32))
 
@@ -120,7 +119,7 @@ class TestInitialization:
 class TestKeyValueCache:
     @pytest.mark.parametrize("overrides", [{}, {"n_kv_head": 4}, MOE])
     def test_incremental_decoding_matches_full_forward(self, overrides):
-        model = ModernGPTLanguageModel(make_config(**overrides)).eval()
+        model = GPTLanguageModel(make_config(**overrides)).eval()
         randomize(model)
         tokens = torch.randint(0, 200, (2, 20))
 
@@ -137,7 +136,7 @@ class TestKeyValueCache:
 
     def test_multi_token_continuation_matches_full_forward(self):
         """Feeding several new tokens on top of a cache needs its own mask."""
-        model = ModernGPTLanguageModel(make_config()).eval()
+        model = GPTLanguageModel(make_config()).eval()
         randomize(model)
         tokens = torch.randint(0, 200, (2, 20))
 
@@ -151,7 +150,7 @@ class TestKeyValueCache:
 
     def test_cache_stores_only_key_value_heads(self):
         config = make_config(n_head=4, n_kv_head=1)
-        model = ModernGPTLanguageModel(config).eval()
+        model = GPTLanguageModel(config).eval()
         cache = [{} for _ in model.blocks]
 
         with torch.no_grad():
@@ -160,7 +159,7 @@ class TestKeyValueCache:
         assert cache[0]["k"].shape == (1, 1, 5, config.head_dim)
 
     def test_generate_is_identical_with_and_without_cache(self):
-        model = ModernGPTLanguageModel(make_config()).eval()
+        model = GPTLanguageModel(make_config()).eval()
         randomize(model)
         prompt = torch.randint(0, 200, (1, 5))
 
@@ -170,7 +169,7 @@ class TestKeyValueCache:
         assert torch.equal(cached, uncached)
 
     def test_logits_processor_and_end_token_steer_generation(self):
-        model = ModernGPTLanguageModel(make_config()).eval()
+        model = GPTLanguageModel(make_config()).eval()
         prompt = torch.randint(0, 200, (1, 5))
         seen = []
 
@@ -197,7 +196,7 @@ class TestKeyValueCache:
     def test_generate_beyond_block_size(self):
         """Past the context window generation keeps going on a sliding window."""
         config = make_config(block_size=16)
-        model = ModernGPTLanguageModel(config).eval()
+        model = GPTLanguageModel(config).eval()
         randomize(model)
         prompt = torch.randint(0, 200, (1, 10))
 
@@ -216,7 +215,7 @@ class TestTrainingMemoryAndPrecision:
         for checkpointing in (False, True):
             torch.manual_seed(0)
             config = make_config(gradient_checkpointing=checkpointing, **overrides)
-            model = ModernGPTLanguageModel(config).train()
+            model = GPTLanguageModel(config).train()
             _, loss = model(tokens, tokens)
             loss.backward()
             grads.append(model.blocks[0].attention.q_proj.weight.grad.clone())
@@ -227,7 +226,7 @@ class TestTrainingMemoryAndPrecision:
     @pytest.mark.parametrize("overrides", [{}, MOE])
     def test_bfloat16_autocast(self, overrides):
         """The training loop wraps the forward pass in autocast; the loss stays float32."""
-        model = ModernGPTLanguageModel(make_config(**overrides))
+        model = GPTLanguageModel(make_config(**overrides))
         tokens = torch.randint(0, 200, (2, 16))
 
         with torch.autocast("cpu", dtype=torch.bfloat16):
@@ -245,7 +244,7 @@ class TestTrainingMemoryAndPrecision:
     ):
         # 5 positions per chunk: 32 positions split unevenly over 7 chunks
         monkeypatch.setattr(gpt, "LOSS_CHUNK_ELEMENTS", 5 * 200)
-        model = ModernGPTLanguageModel(make_config(**overrides)).train()
+        model = GPTLanguageModel(make_config(**overrides)).train()
         tokens = torch.randint(0, 200, (2, 16))
         targets = torch.randint(0, 200, (2, 16))
         results = []
@@ -266,7 +265,7 @@ class TestTrainingMemoryAndPrecision:
 
     def test_chunked_loss_without_gradients(self, monkeypatch):
         monkeypatch.setattr(gpt, "LOSS_CHUNK_ELEMENTS", 5 * 200)
-        model = ModernGPTLanguageModel(make_config()).eval()
+        model = GPTLanguageModel(make_config()).eval()
         tokens = torch.randint(0, 200, (2, 16))
 
         with torch.no_grad():
@@ -276,7 +275,7 @@ class TestTrainingMemoryAndPrecision:
         assert chunked.item() == pytest.approx(full.item(), rel=1e-5)
 
     def test_label_smoothing_changes_loss(self):
-        model = ModernGPTLanguageModel(make_config()).eval()
+        model = GPTLanguageModel(make_config()).eval()
         tokens = torch.randint(0, 200, (2, 16))
 
         plain = model(tokens, tokens)[1]
@@ -327,7 +326,7 @@ class TestMixtureOfExperts:
             assert torch.allclose(output[0, token], expected, atol=1e-5)
 
     def test_router_and_experts_receive_gradients(self):
-        model = ModernGPTLanguageModel(make_config(**MOE))
+        model = GPTLanguageModel(make_config(**MOE))
         tokens = torch.randint(0, 200, (4, 16))
 
         _, loss = model(tokens, tokens)
@@ -345,23 +344,16 @@ class TestMixtureOfExperts:
 class TestCheckpointVersioning:
     def test_round_trip(self):
         config = make_config()
-        model = ModernGPTLanguageModel(config)
-        other = ModernGPTLanguageModel(config)
+        model = GPTLanguageModel(config)
+        other = GPTLanguageModel(config)
 
         other.load_state_dict(model.state_dict())
 
         assert torch.equal(other.token_embedding.weight, model.token_embedding.weight)
 
     def test_unversioned_language_model_checkpoint_is_rejected(self):
-        model = ModernGPTLanguageModel(make_config())
+        model = GPTLanguageModel(make_config())
         state = {k: v for k, v in model.state_dict().items() if k != "arch_version"}
-
-        with pytest.raises(RuntimeError, match="architecture version"):
-            model.load_state_dict(state)
-
-    def test_unversioned_classifier_checkpoint_is_rejected(self):
-        model = create_classification_model(make_config(), num_classes=3)
-        state = {k: v for k, v in model.state_dict().items() if "arch_version" not in k}
 
         with pytest.raises(RuntimeError, match="architecture version"):
             model.load_state_dict(state)
@@ -371,10 +363,6 @@ class TestStrictConfig:
     def test_unknown_constructor_field_raises(self):
         with pytest.raises(TypeError, match="n_layers"):
             Config(n_layers=4, device="cpu")
-
-    def test_removed_architecture_field_raises(self):
-        with pytest.raises(TypeError, match="attention_type"):
-            Config(attention_type="hybrid", device="cpu")
 
     def test_unknown_attribute_assignment_raises(self):
         config = make_config()
@@ -429,7 +417,7 @@ class TestScaleLadder:
         ids=["2M", "autocomplete", "tiny", "tiny-moe"],
     )
     def test_parameter_count_matches_real_model(self, config):
-        model = ModernGPTLanguageModel(config)
+        model = GPTLanguageModel(config)
 
         assert config.parameter_count()["total"] == sum(
             p.numel() for p in model.parameters()
@@ -469,7 +457,7 @@ class TestOnnxExport:
         from export_autocomplete_onnx import export_to_onnx
 
         config = make_config()
-        model = ModernGPTLanguageModel(config).eval()
+        model = GPTLanguageModel(config).eval()
         randomize(model)
         checkpoint = tmp_path / "model.pth"
         torch.save(

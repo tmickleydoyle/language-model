@@ -18,15 +18,16 @@ from pathlib import Path
 
 import numpy as np
 
-PROJECT_ROOT = Path(__file__).parent.parent
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.data.token_dataset import (  # noqa: E402
+from language_model.data.token_dataset import (
     TokenFileWriter,
     token_dtype,
     write_meta,
 )
-from src.tokenizer_hf import HFTokenizer  # noqa: E402
+from language_model.tokenizer_hf import HFTokenizer
+from scripts.paths import AUTOCOMPLETE_TOKENIZER
 
 logging.basicConfig(
     level=logging.INFO,
@@ -35,14 +36,10 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 DATA_DIR = PROJECT_ROOT / "data" / "autocomplete"
-# 16k, not the 24k tokenizer_autocomplete. At 384 embedding dims a 24k vocab
-# spends 9.2M params on the embedding table vs 6.1M for 16k -- a third of a 22M
-# model -- while costing only 2.3% more tokens (4.13 vs 4.23 chars/token,
-# measured on 20k prompts of the real corpus). This is also the tokenizer
-# already deployed in prompt-router/public/, so no redeploy is needed.
-TOKENIZER_PATH = PROJECT_ROOT / "models" / "tokenizer_autocomplete_16k"
+TOKENIZER_PATH = AUTOCOMPLETE_TOKENIZER
 OUTPUT_DIR = PROJECT_ROOT / "data" / "tokenized_autocomplete"
 
+# A text is cut off so that, with its BOS and EOS, it is at most this long
 MAX_TOKENS_PER_PROMPT = 2046
 LOG_EVERY_PROMPTS = 500_000
 
@@ -68,9 +65,7 @@ def tokenize_prompt(line: str) -> list[int]:
 
     tokens = _tokenizer.encode(text)
 
-    # Truncate if too long (reserve 2 for BOS/EOS)
-    if len(tokens) > MAX_TOKENS_PER_PROMPT - 2:
-        tokens = tokens[: MAX_TOKENS_PER_PROMPT - 2]
+    tokens = tokens[: MAX_TOKENS_PER_PROMPT - 2]
 
     return [_tokenizer.BOS_TOKEN_ID] + tokens + [_tokenizer.EOS_TOKEN_ID]
 
@@ -84,9 +79,13 @@ def process_file(
     num_workers = min(cpu_count(), 8)
     logger.info(f"  Using {num_workers} workers...")
 
-    with open(input_path, "r", encoding="utf-8") as lines, Pool(
-        num_workers, initializer=init_worker, initargs=(str(tokenizer_path),)
-    ) as pool, TokenFileWriter(output_path, vocab_size) as writer:
+    with (
+        open(input_path, "r", encoding="utf-8") as lines,
+        Pool(
+            num_workers, initializer=init_worker, initargs=(str(tokenizer_path),)
+        ) as pool,
+        TokenFileWriter(output_path, vocab_size) as writer,
+    ):
         prompts = pool.imap(tokenize_prompt, lines, chunksize=2000)
         for num_prompts, tokens in enumerate(prompts, start=1):
             writer.write(tokens)
@@ -102,9 +101,9 @@ def pretokenize(data_dir: Path, tokenizer_path: Path, output_dir: Path) -> None:
     train_file = data_dir / "train.jsonl"
     val_file = data_dir / "val.jsonl"
 
-    if not train_file.exists():
-        logger.error(f"Training data not found at {train_file}")
-        logger.error("Run download_autocomplete_data.py first.")
+    if not train_file.exists() or not val_file.exists():
+        logger.error(f"Need train.jsonl and val.jsonl in {data_dir}")
+        logger.error("Run one of the download scripts first.")
         sys.exit(1)
 
     if not tokenizer_path.exists():
@@ -143,13 +142,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Pre-tokenize autocomplete data")
     parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
     parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR)
+    parser.add_argument("--tokenizer", type=Path, default=TOKENIZER_PATH)
     args = parser.parse_args()
 
     logger.info("=" * 60)
     logger.info("Pre-tokenizing Autocomplete Data")
     logger.info("=" * 60)
 
-    pretokenize(args.data_dir, TOKENIZER_PATH, args.output_dir)
+    pretokenize(args.data_dir, args.tokenizer, args.output_dir)
 
     logger.info("Pre-tokenization complete!")
 

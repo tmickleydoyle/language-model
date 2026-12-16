@@ -3,8 +3,14 @@
 
 Loads the best checkpoint, computes validation perplexity, and generates
 sample completions with agentic coding prompts for qualitative inspection.
+
+Usage:
+  python scripts/eval_autocomplete.py
+  python scripts/eval_autocomplete.py --model-dir autocomplete_model_small \
+      --data-dir data/tokenized_autocomplete_small
 """
 
+import argparse
 import logging
 import math
 import sys
@@ -13,13 +19,14 @@ from pathlib import Path
 import numpy as np
 import torch
 
-PROJECT_ROOT = Path(__file__).parent.parent
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.config import Config  # noqa: E402
-from src.data.token_dataset import TokenDataset  # noqa: E402
-from src.model.gpt import ModernGPTLanguageModel  # noqa: E402
-from src.tokenizer_hf import HFTokenizer  # noqa: E402
+from language_model.config import Config
+from language_model.data.token_dataset import TokenDataset
+from language_model.model.gpt import GPTLanguageModel
+from language_model.tokenizer_hf import HFTokenizer
+from scripts.paths import AUTOCOMPLETE_TOKENIZER
 
 logging.basicConfig(
     level=logging.INFO,
@@ -27,11 +34,10 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-TOKENIZER_PATH = PROJECT_ROOT / "models" / "tokenizer_autocomplete"
+TOKENIZER_PATH = AUTOCOMPLETE_TOKENIZER
 MODEL_DIR = PROJECT_ROOT / "autocomplete_model"
 DATA_DIR = PROJECT_ROOT / "data" / "tokenized_autocomplete"
 
-BLOCK_SIZE = 512
 BATCH_SIZE = 32
 EVAL_BATCHES = 500
 
@@ -48,24 +54,8 @@ SAMPLE_PROMPTS = [
     "Add error handling for",
 ]
 
-# Syntactically constrained prompts where the next 1-3 tokens are highly predictable
-# (e.g., "import numpy as" → "np"), used for high-confidence generation eval.
-HIGH_CONFIDENCE_PROMPTS = [
-    "import numpy as",
-    "def __init__(self,",
-    "for i in range(",
-    "if x is not",
-    "from collections import",
-    "except Exception as",
-    "with open(filename,",
-    "return self.",
-    'print(f"',
-    "class MyClass(",
-]
-
-# Prompts designed to test whether the model produces specific vs generic completions.
-# After quality-filtered training, these should yield more detailed continuations
-# (e.g. mentioning types, edge cases, constraints) rather than vague one-liners.
+# Prompts that show whether the model continues with specifics (types, edge
+# cases, constraints) or with a vague one-liner.
 SPECIFICITY_PROMPTS = [
     "Write a function that takes a list of",
     "Implement a binary search that",
@@ -81,20 +71,22 @@ SPECIFICITY_PROMPTS = [
 
 
 @torch.no_grad()
-def compute_perplexity(model, tokens: torch.Tensor, device: str) -> float:
+def compute_perplexity(
+    model, tokens: torch.Tensor, device: str, block_size: int
+) -> float:
     """Compute perplexity over a token sequence."""
     model.eval()
     total_loss = 0.0
     num_batches = 0
 
-    max_idx = len(tokens) - BLOCK_SIZE - 1
+    max_idx = len(tokens) - block_size - 1
     if max_idx <= 0:
         return float("inf")
 
     for _ in range(EVAL_BATCHES):
         indices = torch.randint(0, max_idx, (BATCH_SIZE,))
-        x = torch.stack([tokens[i : i + BLOCK_SIZE] for i in indices]).to(device)
-        y = torch.stack([tokens[i + 1 : i + BLOCK_SIZE + 1] for i in indices]).to(
+        x = torch.stack([tokens[i : i + block_size] for i in indices]).to(device)
+        y = torch.stack([tokens[i + 1 : i + block_size + 1] for i in indices]).to(
             device
         )
 
@@ -140,54 +132,6 @@ def generate_completion(
     return tokenizer.decode(generated, skip_special_tokens=True)
 
 
-@torch.no_grad()
-def generate_high_confidence(
-    model,
-    tokenizer: HFTokenizer,
-    prompt: str,
-    device: str,
-    confidence_threshold: float = 0.95,
-    max_new_tokens: int = 30,
-) -> tuple[str, list[float], float | None]:
-    """Generate tokens one at a time, stopping when confidence drops below threshold.
-
-    Returns the completed text, a list of per-token confidences, and the
-    probability of the first rejected token (None if stopped due to EOS or
-    max tokens). Uses greedy decoding with no temperature scaling so that
-    predictions reflect the model's raw confidence.
-    """
-    model.eval()
-    tokens = tokenizer.encode(prompt)
-    input_ids = torch.tensor(
-        [tokenizer.BOS_TOKEN_ID] + tokens,
-        dtype=torch.long,
-        device=device,
-    ).unsqueeze(0)
-
-    confidences: list[float] = []
-    first_rejected_prob: float | None = None
-
-    for _ in range(max_new_tokens):
-        logits, _ = model(input_ids)
-        next_logits = logits[:, -1, :]
-        probs = torch.softmax(next_logits, dim=-1)
-        max_prob, next_token = probs.max(dim=-1)
-
-        if max_prob.item() < confidence_threshold:
-            first_rejected_prob = max_prob.item()
-            break
-
-        if next_token.item() == tokenizer.EOS_TOKEN_ID:
-            break
-
-        confidences.append(max_prob.item())
-        input_ids = torch.cat([input_ids, next_token.unsqueeze(0).unsqueeze(0)], dim=1)
-
-    generated = input_ids[0].tolist()
-    text = tokenizer.decode(generated, skip_special_tokens=True)
-    return text, confidences, first_rejected_prob
-
-
 def detect_device() -> str:
     """Auto-detect the best available compute device."""
     if torch.cuda.is_available():
@@ -198,12 +142,18 @@ def detect_device() -> str:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Evaluate an autocomplete model")
+    parser.add_argument("--model-dir", type=Path, default=MODEL_DIR)
+    parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
+    parser.add_argument("--tokenizer", type=Path, default=TOKENIZER_PATH)
+    args = parser.parse_args()
+
     logger.info("=" * 60)
     logger.info("Autocomplete Model Evaluation")
     logger.info("=" * 60)
 
     # Load checkpoint
-    checkpoint_path = MODEL_DIR / "best_model.pth"
+    checkpoint_path = args.model_dir / "best_model.pth"
     if not checkpoint_path.exists():
         logger.error(f"Checkpoint not found at {checkpoint_path}")
         logger.error("Train the model first with train_autocomplete.py")
@@ -213,7 +163,7 @@ def main() -> None:
     logger.info(f"Device: {device}")
 
     # Load tokenizer
-    tokenizer = HFTokenizer(str(TOKENIZER_PATH))
+    tokenizer = HFTokenizer(str(args.tokenizer))
     logger.info(f"Vocab size: {tokenizer.vocab_size}")
 
     # Load model
@@ -224,26 +174,28 @@ def main() -> None:
     config.seed_everything()
     config.device = device
 
-    model = ModernGPTLanguageModel(config)
+    model = GPTLanguageModel(config)
     model.load_state_dict(checkpoint["model_state_dict"])
     model = model.to(device)
     model.eval()
 
     total_params = sum(p.numel() for p in model.parameters())
     logger.info(f"Model parameters: {total_params:,}")
-    logger.info(f"Training epoch: {checkpoint.get('epoch', '?')}")
-    logger.info(f"Training val PPL: {checkpoint.get('val_ppl', '?')}")
+    logger.info(f"Training step: {checkpoint.get('step', '?')}")
+    logger.info(f"Training val loss: {checkpoint.get('val_loss', '?')}")
 
     # Compute perplexity on validation set
     logger.info("-" * 40)
     logger.info("Perplexity Evaluation")
     logger.info("-" * 40)
 
-    if (DATA_DIR / "val.bin").exists():
+    if (args.data_dir / "val.bin").exists():
         val_tokens = torch.from_numpy(
-            TokenDataset(DATA_DIR, "val", BLOCK_SIZE).tokens.astype(np.int64)
+            TokenDataset(args.data_dir, "val", config.block_size).tokens.astype(
+                np.int64
+            )
         )
-        ppl = compute_perplexity(model, val_tokens, device)
+        ppl = compute_perplexity(model, val_tokens, device, config.block_size)
         logger.info(f"Validation perplexity: {ppl:.2f}")
     else:
         logger.warning("Validation data not found, skipping perplexity eval.")
@@ -266,7 +218,6 @@ def main() -> None:
         logger.info(f'  Prompt: "{prompt}"')
         logger.info(f"  -> {completion}")
 
-    # Specificity evaluation — tests quality-filtered training
     logger.info("-" * 40)
     logger.info("Specificity Completions (temperature=0.2, top_k=5)")
     logger.info("-" * 40)

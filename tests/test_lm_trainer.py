@@ -7,15 +7,15 @@ import numpy as np
 import pytest
 import torch
 
-from src.config import Config
-from src.data.token_dataset import (
+from language_model.config import Config
+from language_model.data.token_dataset import (
     TokenDataset,
     TokenFileWriter,
     token_dtype,
     write_meta,
 )
-from src.training import lm_trainer, muon
-from src.training.lm_trainer import (
+from language_model.training import lm_trainer, muon
+from language_model.training.lm_trainer import (
     TrainConfig,
     archive_incompatible_best_model,
     cosine_lr,
@@ -158,7 +158,7 @@ class TestMuonBatching:
 
         batched = muon.newtonschulz5(matrices)
 
-        for matrix, result in zip(matrices, batched):
+        for matrix, result in zip(matrices, batched, strict=False):
             assert torch.allclose(muon.newtonschulz5(matrix), result, atol=1e-5)
         # Singular values are pushed towards 1
         assert torch.linalg.svdvals(batched).mean().item() == pytest.approx(
@@ -182,7 +182,7 @@ class TestMuonBatching:
                 optimizer.zero_grad()
             results.append([layer.weight.detach().clone() for layer in layers])
 
-        for whole, split in zip(*results):
+        for whole, split in zip(*results, strict=False):
             assert torch.allclose(whole, split, atol=1e-6)
 
 

@@ -1,76 +1,229 @@
-# GPT Language Model
+# language-model
 
-A PyTorch implementation of GPT (Generative Pre-trained Transformer) models with modern architecture improvements and a clean, simple interface.
+A decoder-only transformer in PyTorch with one block design from 2 million to
+2 trillion parameters, a training loop that resumes where it stopped, and a
+prompt autocomplete that learns from what you send it.
 
-## Quick Start
+![The autocomplete suggests "f the" for "The capital o". After the prompt "what is the capital of Ohio?" is sent, the same typing gets "f Ohio".](demo/autocomplete-learning.gif)
 
-### Setup
+No trained weights are included. Everything below trains from scratch, on a
+laptop if that is what you have.
+
+## Train a model on Hugging Face data
+
+Python 3.10 or newer.
+
 ```bash
 git clone https://github.com/tmickleydoyle/language-model.git
 cd language-model
-python3 -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-pip install -r requirements.txt
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[data]"
 ```
 
-### Basic Usage
+Five commands take you from a dataset on the Hugging Face Hub to a model you
+can type to. This example uses
+[roneneldan/TinyStories](https://huggingface.co/datasets/roneneldan/TinyStories):
 
-#### 1. Train a Model
 ```bash
-# Train on a single file
-python train.py example/raw/science_article_01.txt -o my_model
+# 1. Get the text: 100,000 stories, streamed from the Hub
+python scripts/download_hf_dataset.py roneneldan/TinyStories --column text --rows 100000
 
-# Train on all files in directory  
-python train.py example/raw/ -o comprehensive_model
+# 2. Learn a 16,000-token vocabulary from it
+python scripts/train_autocomplete_tokenizer.py
+
+# 3. Encode the text as token files
+python scripts/pretokenize_autocomplete.py
+
+# 4. Train a 2.8M-parameter model
+python scripts/train_autocomplete.py --scale 2M --max-steps 2000 \
+    --grad-accum-steps 1 --muon-lr 2e-3 --adamw-lr 1e-3 --eval-interval 500
+
+# 5. Type to it at http://127.0.0.1:8765
+python scripts/serve_autocomplete.py
 ```
 
-#### 2. Fine-tune on Q&A Data  
+| Step | Reads | Writes |
+|------|-------|--------|
+| 1 | the dataset on the Hub | `data/autocomplete/train.jsonl`, `val.jsonl` (90/10) |
+| 2 | `data/autocomplete/` | `models/tokenizer_autocomplete_16k/tokenizer.json` |
+| 3 | the text and the tokenizer | `data/tokenized_autocomplete/train.bin`, `val.bin`, `meta.json` |
+| 4 | the token files | `autocomplete_model/best_model.pth`, `latest_checkpoint.pth`, `metrics.json`, `training.log` |
+| 5 | `autocomplete_model/best_model.pth` | nothing, until you send it prompts |
+
+Steps 1 to 3 take about a minute. Step 4 takes about 20 minutes on an
+Apple-silicon laptop CPU and logs the validation loss every 500 steps:
+
+```
+step 500 | val loss 2.9787 (ppl 19.66)
+step 1,000 | val loss 2.6398 (ppl 14.01)
+step 1,500 | val loss 2.4894 (ppl 12.05)
+step 2,000 | val loss 2.4283 (ppl 11.34)
+```
+
+In step 5, typing "Once upon a time, there was a little" gets
+" girl named Lily. She loved to" in gray. Tab accepts it.
+
+In step 4, `--scale 2M` picks the smallest model and the other flags are a
+recipe for a short run: 2,000 updates of 16 sequences, higher learning rates
+than the defaults, validation every 500 steps. If the run is interrupted, run
+the same command again: it continues from `latest_checkpoint.pth`, which is
+written every 500 steps.
+
+### Train on something else
+
+**Another Hugging Face dataset.** Only step 1 changes. Name the dataset, the
+column that holds the text and, if the dataset has several configurations,
+which one:
+
 ```bash
-python fine-tune.py my_model example/fine-tuned/story_qa_dataset.json -o fine_tuned_model
+python scripts/download_hf_dataset.py wikimedia/wikipedia --config 20231101.simple \
+    --column text --rows 50000
 ```
 
-#### 3. Ask Questions
+**Your own text.** Skip step 1 and write `data/autocomplete/train.jsonl` and
+`val.jsonl` yourself, one JSON object per line: `{"text": "..."}`.
+
+**A second model.** A model only works with the tokenizer its data was encoded
+with, so step 2 refuses to replace an existing tokenizer. Give the second model
+its own directories with `--output-dir`, `--data-dir` and `--tokenizer`, the
+way [the model in the recording](#the-model-in-the-recording) does.
+
+### Train something bigger
+
+`--scale` picks the model: `2M`, `20M`, `200M` and up (see the
+[scale ladder](#scale-ladder)). Leave it out for the 19M autocomplete preset.
+A bigger model wants more data and more steps: raise `--rows` and
+`--max-steps`, and for runs of tens of thousands of steps leave out the two
+learning-rate flags to use the defaults (`2e-4` and `3e-5`).
+
+The script trains on a GPU when it finds one (CUDA, then Apple MPS) and on the
+CPU otherwise; `--device cpu` forces the CPU. The numbers in this README were
+measured on a CPU.
+
+| Flag | Effect |
+|------|--------|
+| `--scale 2M` ... `2T` | The model: a rung of the scale ladder |
+| `--max-steps N` | Number of updates |
+| `--batch-size N`, `--grad-accum-steps N` | Sequences per batch, and batches per update; a sequence is as long as the model's context |
+| `--muon-lr`, `--adamw-lr` | Learning rates for the weight matrices and for embeddings and norms |
+| `--precision auto\|fp32\|bf16\|fp16` | Mixed precision; `auto` picks bf16 on CUDA and fp32 elsewhere |
+| `--no-chunked-loss` | Hold the logits of the whole batch: a few percent faster, more memory |
+| `--gradient-checkpointing` | Recompute block activations in backward: far less memory, slower steps |
+| `--compile` | `torch.compile` the model |
+| `--init-from PATH` | Start a new run from another checkpoint's weights |
+| `--data-dir`, `--output-dir`, `--tokenizer` | Where to read tokens and write checkpoints |
+
+`python scripts/train_autocomplete.py --help` lists every flag. Under
+`torchrun --nproc_per_node N` the same command trains with
+`DistributedDataParallel`.
+
+`scripts/download_autocomplete_data.py` builds the corpus the defaults are sized
+for: about 7.4M coding prompts, 1.06B tokens, a long download. Without flags,
+step 4 then trains the 19M preset for 94,500 updates.
+
+### The model in the recording
+
+The recording at the top ([video](demo/autocomplete-learning.mp4)) shows the
+same 2.8M-parameter model trained on prompts people type to coding assistants,
+about 130K of them drawn from six Hugging Face datasets:
+
 ```bash
-python ask.py fine_tuned_model --interactive
+python scripts/download_small_data.py
+python scripts/train_autocomplete_tokenizer.py --data-dir data/autocomplete_small \
+    --output-dir models/tokenizer_small
+python scripts/pretokenize_autocomplete.py --data-dir data/autocomplete_small \
+    --output-dir data/tokenized_autocomplete_small --tokenizer models/tokenizer_small
+python scripts/train_autocomplete.py --scale 2M --tokenizer models/tokenizer_small \
+    --data-dir data/tokenized_autocomplete_small --output-dir autocomplete_model_small \
+    --max-steps 4500 --grad-accum-steps 1 --muon-lr 2e-3 --adamw-lr 1e-3 \
+    --warmup-ratio 0.03 --label-smoothing 0 \
+    --eval-interval 500 --eval-batches 25 --checkpoint-interval 250
+python scripts/serve_autocomplete.py --checkpoint autocomplete_model_small/best_model.pth \
+    --tokenizer models/tokenizer_small
 ```
 
-## Model Architecture
+Training took 37 minutes on an Apple-silicon laptop CPU and reached a
+validation loss of 2.42. To make it finish everyday English as well, continue
+it on Simple English Wikipedia, SQuAD questions and Alpaca instructions:
 
-One decoder block is used at every size; only the numbers in the config change.
+```bash
+python scripts/download_english_data.py --prompts-dir data/autocomplete_small
+python scripts/pretokenize_autocomplete.py --data-dir data/autocomplete_general \
+    --output-dir data/tokenized_autocomplete_general --tokenizer models/tokenizer_small
+python scripts/train_autocomplete.py --scale 2M --tokenizer models/tokenizer_small \
+    --init-from autocomplete_model_small/best_model.pth \
+    --data-dir data/tokenized_autocomplete_general --output-dir autocomplete_model_general \
+    --max-steps 4500 --grad-accum-steps 1 --muon-lr 2e-3 --adamw-lr 1e-3 \
+    --warmup-ratio 0.03 --label-smoothing 0 \
+    --eval-interval 500 --eval-batches 25 --checkpoint-interval 250
+python scripts/serve_autocomplete.py --checkpoint autocomplete_model_general/best_model.pth \
+    --tokenizer models/tokenizer_small
+```
 
-- **Pre-norm residual blocks** with RMSNorm
-- **Grouped-query attention** with QK-norm, using PyTorch's fused `scaled_dot_product_attention`
-- **RoPE** rotary position embeddings, applied along the sequence axis and shared by all layers
-- **SwiGLU** feed-forward, or a **mixture of SwiGLU experts** (`use_moe`) for the largest models
-- **Tied** input/output embeddings
-- **Key/value cache** for generation and optional **gradient checkpointing** for training
+## The autocomplete
 
-Checkpoints record an architecture version. Checkpoints saved before version 2
-(which fixed RoPE and initialisation) are refused on load and have to be retrained.
+`scripts/serve_autocomplete.py` serves `ui/autocomplete.html` with the
+standard library only.
 
-## Configuration Options
+- **Suggestions.** The continuation appears inline as you type; Tab accepts it,
+  Esc dismisses it. A half-typed word is continued: the model reads up to the
+  last word boundary and may only produce tokens that spell out what was typed
+  after it.
+- **Confidence.** A suggestion stops before the first token the model gives less
+  than 50% probability (adjustable under Settings), so an unsure model suggests
+  a word or nothing rather than a guess.
+- **Learning.** Enter sends the prompt and the model learns from it: a working
+  copy is fine-tuned for at most 30 steps on the three most recently sent
+  prompts, always restarting from the trained weights, in about a second on a
+  CPU. After "what is the capital of Ohio?", typing "The capital o" suggests
+  "f Ohio", and so does asking in different words. Suggestions that come from
+  what it learned are marked "Personal".
+- **Control.** "Learn from these" switches between the adapted and the trained
+  model; "Forget all" resets it.
+
+This is the model's own prediction, not a lookup of earlier prompts, so learning
+moves the whole model a little. Two things keep that in check: training stops as
+soon as the prompt is learned, and a second loss term holds the model's
+predictions on text it generated itself close to what they were. Measured on
+held-out prompts with the 2.8M model, one learned prompt costs about 0.05 loss
+and eight cost about 0.2; without those two guards, 32 training steps cost 0.63.
+
+Sent prompts are stored in plain text in `data/sent_prompts.jsonl`.
+
+## The model
+
+One block is used at every size; only the numbers in the config change.
+
+- Pre-norm residual blocks with RMSNorm
+- Grouped-query attention with QK-norm, through PyTorch's fused
+  `scaled_dot_product_attention`
+- Rotary position embeddings, one table shared by all layers
+- SwiGLU feed-forward, or a mixture of SwiGLU experts for the largest models
+- Tied input and output embeddings
+- A key/value cache for generation, and optional gradient checkpointing and a
+  chunked loss to cut training memory
 
 ```python
-from src.config import Config
+import torch
+from language_model import Config, GPTLanguageModel
 
-config = Config(
-    n_embd=512,        # Embedding dimension
-    n_head=8,          # Query heads
-    n_kv_head=2,       # Key/value heads (n_head // 4 if omitted)
-    n_layer=6,         # Transformer blocks
-    block_size=1024,   # Context window
-    vocab_size=32000,  # Vocabulary size
-)
-config.parameter_count()   # {"total": ..., "active": ..., "embedding": ...}
+config = Config.scale_preset("2M", device="cpu")
+model = GPTLanguageModel(config)
+
+tokens = torch.randint(0, config.vocab_size, (1, 16))
+logits, loss = model(tokens, targets=tokens)
+longer = model.generate(tokens, max_new_tokens=20, temperature=0.8, top_k=40)
+
+config.parameter_count()  # {"total": ..., "active": ..., "embedding": ...}
 ```
 
-Unknown fields raise instead of being ignored, both in the constructor and on
-assignment. Constructing a `Config` has no side effects; call
-`config.seed_everything()` to seed the RNGs.
+`Config` describes the model and the device it runs on; training settings live
+in the trainer's `TrainConfig`. Unknown fields raise, in the constructor and on
+assignment, and constructing a `Config` has no side effects.
 
 ### Scale ladder
 
-`Config.scale_preset(name)` returns the model shape for one rung:
+`Config.scale_preset(name)` returns the shape for one rung:
 
 | Rung | Width | Layers | Heads (q/kv) | Context | Feed-forward | Parameters |
 |------|-------|--------|--------------|---------|--------------|------------|
@@ -82,232 +235,93 @@ assignment. Constructing a `Config` has no side effects; call
 | 200B | 6144  | 64     | 48 / 12      | 16384   | 32 experts, 2 active  | 200B (18.9B active) |
 | 2T   | 8192  | 96     | 64 / 16      | 32768   | 128 experts, 8 active | 1.99T (141B active) |
 
-Rungs up to 200M have been built and trained for a few steps on CPU. The larger
-rungs are parameter arithmetic only and have never been instantiated.
+The counts assume each rung's own vocabulary; the training script replaces it
+with the tokenizer's, which is why the 2M rung has 2.8M parameters above.
 
-## Training a language model
+## Training loop
 
-```bash
-python scripts/download_autocomplete_data.py     # data/autocomplete/{train,val}.jsonl
-python scripts/pretokenize_autocomplete.py       # data/tokenized_autocomplete/{train,val}.bin + meta.json
-python scripts/train_autocomplete.py             # autocomplete preset
-python scripts/train_autocomplete.py --scale 200M --max_steps 50000
-torchrun --nproc_per_node 4 scripts/train_autocomplete.py --scale 200M   # DistributedDataParallel
-```
+`language_model/training/lm_trainer.py` is a step-based loop over memory-mapped
+token files. It uses Muon for the weight matrices and AdamW for embeddings and
+norms, writes checkpoints atomically, and a resumed run continues with the same
+batches it would have seen. Every field of its `TrainConfig` is a flag of
+`scripts/train_autocomplete.py`.
 
-Tokens are stored as two-byte integers and read through a memory map. The loop
-(`src/training/lm_trainer.py`) is step based, checkpoints atomically every
-`--checkpoint_interval` steps and resumes exactly. Every `TrainConfig` field is a
-command-line flag. The ones that trade speed against memory:
+## Measured
 
-| Flag | Effect |
-|------|--------|
-| `--precision auto\|fp32\|bf16\|fp16` | Mixed precision; `auto` picks bf16 on CUDA and fp32 elsewhere |
-| `--no-chunked_loss` | Hold the logits of the whole batch: a few percent faster, more memory |
-| `--gradient_checkpointing` | Recompute block activations in backward: far less memory, slower steps |
-| `--compile` | `torch.compile` the model |
+All on a laptop CPU.
 
-Training above roughly 5B parameters needs sharded training (FSDP or similar),
-which is not implemented.
+| | |
+|---|---|
+| 2.8M model, TinyStories, 2,000 updates of 16 x 512 tokens | validation loss 2.43 in about 20 minutes |
+| 2.8M model, coding prompts, 4,500 updates of 16 x 512 tokens | validation loss 2.42 in 37 minutes |
+| Same model continued on English and coding prompts | validation loss 3.07 (English 3.46, coding 2.52) |
+| Generation at a 480-token context, with the key/value cache | 9.5 ms per token |
+| Peak training memory at 16 x 512 tokens | 4.84 GiB holding all logits, 3.43 GiB with the chunked loss (4% slower), 1.43 GiB with gradient checkpointing as well (16% slower) |
 
-### Try a model in the browser
+The architecture replaced an earlier one that is still in the git history. On
+the same data and recipe for 100 steps, validation loss went from 8.44 to 6.19,
+training throughput from 4,293 to 4,903 tokens per second, and generation from
+52.0 to 9.5 ms per token.
 
-```bash
-python scripts/serve_autocomplete.py --checkpoint autocomplete_model_small/best_model.pth
-# open http://127.0.0.1:8765
-```
-
-A one-minute recording is in `demo/autocomplete-learning.mp4`.
-
-- **Suggestions.** Type a prompt and the continuation appears inline; Tab accepts
-  it, Esc dismisses it. A half-typed word is continued: the model reads up to the
-  last word boundary and may only produce tokens that spell out what was typed
-  after it.
-- **Confidence.** A suggestion stops before the first token the model gives less
-  than 50% probability (adjustable under Settings), so an unsure model suggests
-  a word or nothing rather than a guess.
-- **Learning.** Enter sends the prompt and the model learns from it: a working
-  copy is fine-tuned for a few steps on the three most recently sent prompts,
-  always restarting from the trained weights. After sending "what is the capital
-  of Ohio?", typing "The capital o" suggests "f Ohio". Suggestions that come from
-  what it learned are marked "Personal", next to what the trained model would
-  have said.
-- **Control.** "Learn from these" switches between the adapted and the trained
-  model; "Forget all" resets it.
-
-Learning is pattern learning, not lookup, so it shifts the whole model a little:
-with the 2.8M-parameter model each learned prompt costs some accuracy elsewhere,
-which the confidence threshold mostly hides as shorter suggestions. Sent prompts
-are stored in `data/sent_prompts.jsonl` (gitignored), in the same format as the
-training corpora. The server uses only the standard library and binds to
-localhost.
-
-## Project Structure
-
-```
-language-model/
-├── src/                     # Source code modules
-│   ├── config.py            # Configuration management
-│   ├── model/               # GPT model implementation
-│   ├── tokenizer/           # BPE tokenizer
-│   ├── data/                # Dataset handling
-│   ├── training/            # Training infrastructure
-│   └── utils/               # Utility functions
-├── tests/                   # Test suite
-├── example/                 # Training datasets
-│   ├── raw/                 # Raw text for training
-│   └── fine-tuned/          # Q&A datasets
-├── train.py                 # Main training script
-├── fine-tune.py             # Fine-tuning script
-├── ask.py                   # Interactive Q&A script
-└── README.md                # This file
-```
-
-## Usage Guide
-
-### Training a Model
-
-Train a GPT model from scratch:
+## Evaluation and export
 
 ```bash
-# Basic training (uses modern architecture by default)
-python train.py example/raw/science_article_01.txt -o my_model
+# Validation perplexity and sample completions
+python scripts/eval_autocomplete.py
 
-# Custom model configuration
-python train.py example/raw/ \
-    --embedding-dim 512 \
-    --num-heads 8 \
-    --num-layers 6 \
-    --context-size 1024 \
-    --batch-size 16 \
-    --epochs 10 \
-    -o custom_model
+# 25 coding prompts that are in none of the training sets
+python scripts/eval_autocomplete_unseen.py
 
-# Memory-efficient training (smaller model)
-python train.py example/raw/ \
-    --embedding-dim 256 \
-    --num-heads 8 \
-    --num-layers 4 \
-    --context-size 512 \
-    --batch-size 32 \
-    --epochs 5 \
-    -o small_model
+# ONNX, full precision and 8-bit, for running in a browser
+pip install -e ".[onnx]"
+python scripts/export_autocomplete_onnx.py
 ```
 
-**Training Options:**
-- `--embedding-dim`: Model dimension (default: 128)
-- `--num-heads`: Number of attention heads (default: 4)  
-- `--num-layers`: Number of transformer layers (default: 3)
-- `--context-size`: Context window size (default: 128)
-- `--epochs`: Training epochs (default: 50)
-- `--batch-size`: Batch size (default: 16)
-- `--learning-rate`: Learning rate (default: 5e-4)
-- `--dropout`: Dropout rate (default: 0.3)
-- `-o, --output`: Output directory name
+All three take `--tokenizer`, and `--model-dir` or `--checkpoint`, for a model
+that is not in the default place.
 
-### Fine-tuning a Model
+## Limits
 
-Fine-tune a trained model on Q&A data:
+- Rungs up to 200M have been built and trained for a few steps on a CPU. The
+  larger rungs are parameter arithmetic and have never been instantiated.
+- Everything was developed and measured on a CPU. Mixed precision,
+  `torch.compile`, Apple MPS and multi-GPU training are implemented but have
+  not been run with this version. Neither has the full-size run.
+- Training above roughly 5B parameters needs sharded training (FSDP or
+  similar), which is not implemented.
+- Checkpoints carry an architecture version. Anything saved before version 2,
+  which fixed the rotary embeddings and the initialisation, is refused on load.
+- The autocomplete server is a local test tool: no authentication, one user.
 
-```bash
-# Basic fine-tuning
-python fine-tune.py my_model example/fine-tuned/story_qa_dataset.json -o fine_tuned_model
+## Layout
 
-# Custom fine-tuning parameters
-python fine-tune.py my_model example/fine-tuned/story_qa_dataset.json \
-    --epochs 10 \
-    --batch-size 8 \
-    --learning-rate 1e-5 \
-    -o specialized_model
+```
+language_model/         the package
+  config.py             Config, the scale ladder, parameter counts
+  model/                the transformer
+  training/             the trainer and the Muon optimizer
+  data/                 memory-mapped token files
+  tokenizer_hf.py       the tokenizer wrapper
+scripts/                data, tokenizer, training, evaluation, serving, export
+ui/autocomplete.html    the browser UI
+demo/                   the recording above, as a GIF and as a video
+tests/
 ```
 
-**Fine-tuning Options:**
-- `--epochs`: Number of training epochs (default: 8)
-- `--batch-size`: Batch size (default: 4)
-- `--learning-rate`: Learning rate (default: 1e-5)
-- `-o, --output`: Output directory name
-
-### Using Your Trained Model
-
-Interact with your trained model:
-
-```bash
-# Interactive chat mode
-python ask.py my_model --interactive
-
-# Ask a single question
-python ask.py my_model --question "What is machine learning?"
-
-# Process questions from file
-python ask.py my_model --file questions.txt
-
-# Adjust generation settings
-python ask.py my_model --interactive --temperature 0.7
-```
-
-**Generation Options:**
-- `--interactive`: Start interactive chat session
-- `--question`: Ask a single question and exit
-- `--file`: Process questions from a text file
-- `--temperature`: Randomness in generation (0.1=focused, 1.0=creative)
-
-## Data Formats
-
-### Training Data
-Plain text files for training. You can use:
-- Single files: `example/raw/science_article_01.txt`
-- Directories: `example/raw/` (trains on all .txt files)
-- Your own text files
-
-### Fine-tuning Data
-JSON format with instruction-output pairs:
-```json
-[
-    {
-        "instruction": "What is the capital of France?",
-        "output": "The capital of France is Paris."
-    },
-    {
-        "instruction": "Explain photosynthesis.",
-        "output": "Photosynthesis is the process by which plants convert sunlight into energy using chlorophyll..."
-    }
-]
-```
+Data, tokenizers, checkpoints and exports are written under the repository root
+and ignored by git.
 
 ## Development
 
-### Running Tests
 ```bash
-source venv/bin/activate
+pip install -e ".[dev,onnx]"
+ruff check . && ruff format --check .
+mypy
 pytest
 ```
 
-### Code Quality
-```bash
-# Format code
-black .
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 
-# Type checking  
-mypy src/
+## License
 
-# Linting
-flake8 src/
-```
-
-## Requirements
-
-- Python 3.8+
-- PyTorch 2.0+
-- See `requirements.txt` for complete dependency list
-
-## Troubleshooting
-
-### Common Issues
-
-**Training is slow**: Reduce model size with `--embedding-dim 256 --num-layers 4`
-
-**Out of memory**: Reduce `--batch-size` or `--context-size`
-
-**Poor results**: Try more training data, longer training (`--epochs`), or larger model
-
-**Generation issues**: Adjust `--temperature` (lower=more focused, higher=more creative)
+[MIT](LICENSE)

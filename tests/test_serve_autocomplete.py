@@ -13,7 +13,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
-from serve_autocomplete import (  # noqa: E402
+from serve_autocomplete import (
     Completer,
     RecentLearner,
     SentPrompts,
@@ -24,8 +24,8 @@ from serve_autocomplete import (  # noqa: E402
     suggest,
 )
 
-from src.config import Config  # noqa: E402
-from src.model.gpt import ModernGPTLanguageModel  # noqa: E402
+from language_model.config import Config
+from language_model.model.gpt import GPTLanguageModel
 
 
 class CharTokenizer:
@@ -54,7 +54,7 @@ def completer() -> Completer:
         dropout=0.0,
         device="cpu",
     )
-    return Completer(ModernGPTLanguageModel(config), CharTokenizer(), {"parameters": 1})
+    return Completer(GPTLanguageModel(config), CharTokenizer(), {"parameters": 1})
 
 
 def scripted(completer: Completer, monkeypatch, continuation: list) -> list:
@@ -273,7 +273,9 @@ def same_weights(first: Completer, second: Completer) -> bool:
     return all(
         torch.equal(a, b)
         for a, b in zip(
-            first.model.state_dict().values(), second.model.state_dict().values()
+            first.model.state_dict().values(),
+            second.model.state_dict().values(),
+            strict=False,
         )
     )
 
@@ -455,9 +457,9 @@ def base_url(learner, tmp_path):
     server.server_close()
 
 
-def post(url: str, body: bytes):
+def post(url: str, body: bytes, **headers: str):
     request = urllib.request.Request(
-        url, data=body, headers={"Content-Type": "application/json"}
+        url, data=body, headers={"Content-Type": "application/json", **headers}
     )
     try:
         with urllib.request.urlopen(request) as response:
@@ -539,6 +541,24 @@ class TestHttp:
 
         assert status == 400
         assert payload["error"]
+
+    @pytest.mark.parametrize(
+        "headers", [{"Origin": "http://evil.example"}, {"Host": "evil.example:8765"}]
+    )
+    def test_requests_from_other_sites_are_refused(self, base_url, headers):
+        assert post(base_url + "/forget", b"{}", **headers)[0] == 403
+        assert post(base_url + "/remember", b'{"text": "hello"}', **headers)[0] == 403
+        with pytest.raises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(
+                urllib.request.Request(base_url + "/info", headers=headers)
+            )
+        assert error.value.code == 403
+
+    def test_the_page_itself_may_post(self, base_url):
+        assert post(base_url + "/forget", b"{}", Origin=base_url)[0] == 200
+        localhost = base_url.replace("127.0.0.1", "localhost")
+        host = localhost.removeprefix("http://")
+        assert post(base_url + "/forget", b"{}", Host=host, Origin=localhost)[0] == 200
 
     def test_unknown_paths_get_404(self, base_url):
         assert post(base_url + "/nope", b"{}")[0] == 404

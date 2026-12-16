@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
-"""Train a 16K BPE tokenizer on the autocomplete dataset.
+"""Train a 16K BPE tokenizer on the training text.
 
 Trains using HuggingFace tokenizers library with ByteLevel BPE.
 Special tokens: <pad>=0, <unk>=1, <bos>=2, <eos>=3.
 
-Output: models/tokenizer_autocomplete/tokenizer.json
+Output: models/tokenizer_autocomplete_16k/tokenizer.json
 """
 
 import argparse
 import json
 import logging
+import sys
 from pathlib import Path
 
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from scripts.paths import AUTOCOMPLETE_TOKENIZER, AUTOCOMPLETE_VOCAB_SIZE
 
 logging.basicConfig(
     level=logging.INFO,
@@ -20,9 +26,8 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-PROJECT_ROOT = Path(__file__).parent.parent
 DATA_DIR = PROJECT_ROOT / "data" / "autocomplete"
-OUTPUT_DIR = PROJECT_ROOT / "models" / "tokenizer_autocomplete"
+OUTPUT_DIR = AUTOCOMPLETE_TOKENIZER
 
 SPECIAL_TOKENS = [
     "<pad>",  # 0
@@ -52,15 +57,30 @@ TEST_PROMPTS = [
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train autocomplete BPE tokenizer")
-    parser.add_argument("--vocab-size", type=int, default=24000)
+    parser.add_argument("--vocab-size", type=int, default=AUTOCOMPLETE_VOCAB_SIZE)
     parser.add_argument("--min-frequency", type=int, default=2)
+    parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
+    parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR)
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Replace an existing tokenizer. Models trained with it stop working.",
+    )
     args = parser.parse_args()
 
-    train_file = DATA_DIR / "train.jsonl"
+    if (args.output_dir / "tokenizer.json").exists() and not args.overwrite:
+        logger.error(f"{args.output_dir} already holds a tokenizer.")
+        logger.error(
+            "Models trained with it need it. Pass --output-dir to write a new "
+            "one elsewhere, or --overwrite to replace it."
+        )
+        sys.exit(1)
+
+    train_file = args.data_dir / "train.jsonl"
     if not train_file.exists():
         logger.error(f"Training data not found at {train_file}")
-        logger.error("Run download_autocomplete_data.py first.")
-        return
+        logger.error("Run one of the download scripts first.")
+        sys.exit(1)
 
     logger.info(f"Training {args.vocab_size}-vocab BPE tokenizer")
 
@@ -76,9 +96,8 @@ def main() -> None:
         min_frequency=args.min_frequency,
     )
 
-    # Train on the autocomplete data
     training_files = [str(train_file)]
-    val_file = DATA_DIR / "val.jsonl"
+    val_file = args.data_dir / "val.jsonl"
     if val_file.exists():
         training_files.append(str(val_file))
 
@@ -86,8 +105,8 @@ def main() -> None:
     tokenizer.train_from_iterator(jsonl_text_iterator(training_files), trainer)
 
     # Save
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    tokenizer_path = OUTPUT_DIR / "tokenizer.json"
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    tokenizer_path = args.output_dir / "tokenizer.json"
     tokenizer.save(str(tokenizer_path))
 
     logger.info(f"Tokenizer saved to {tokenizer_path}")
