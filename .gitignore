@@ -44,8 +44,11 @@ input.txt
 encoder.txt
 decoder.txt
 
-# Training data
-data/
+# Training data (root-level only, not src/data/)
+/data/
+
+# ONNX exports (too large for GitHub)
+*.onnx
 
 # Checkpoints and models
 checkpoints/
@@ -72,7 +75,6 @@ instruct_model/
 
 # Jupyter Notebook
 .ipynb_checkpoints
-*.ipynb
 
 # Distribution / packaging
 .Python

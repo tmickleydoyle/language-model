@@ -174,6 +174,7 @@ def main():
         learning_rate=ADAMW_LR,
         weight_decay=WEIGHT_DECAY,
     )
+    config.seed_everything()
 
     # Create model
     logger.info("Creating classification model...")

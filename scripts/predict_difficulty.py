@@ -20,7 +20,7 @@ import torch.nn.functional as F
 PROJECT_ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.config import Config
+from src.config import Config, setup_logging
 from src.model.classification import create_classification_model
 from src.tokenizer_hf import HFTokenizer
 
@@ -59,6 +59,8 @@ def load_model(
     config_dict = checkpoint["config"]
     config_dict["device"] = device
     config = Config.from_dict(config_dict)
+    setup_logging(config.log_level, config.log_file)
+    config.seed_everything()
 
     # Create model with same architecture
     num_classes = checkpoint["num_classes"]

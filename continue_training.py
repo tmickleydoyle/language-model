@@ -127,11 +127,11 @@ def main():
         n_kv_head=saved_config.get("n_kv_head", 1),
         block_size=saved_config.get("block_size", 128),
         dropout=saved_config.get("dropout", 0.1),
-        attention_type=saved_config.get("attention_type", "gqa"),
         device=device,
         learning_rate=args.lr,
         max_epochs=args.epochs,
     )
+    config.seed_everything()
 
     model = create_model(config, tokenizer.vocab_size)
     model.load_state_dict(checkpoint["model_state_dict"])

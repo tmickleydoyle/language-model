@@ -210,6 +210,7 @@ def train_model(args) -> None:
     # 3. Create configuration
     print("\n[3/6] Creating model configuration...")
     config = create_config_from_preset(args.preset, actual_vocab, args.device)
+    config.seed_everything()
 
     # Estimate parameters
     param_estimate = (

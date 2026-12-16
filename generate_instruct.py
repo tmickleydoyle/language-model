@@ -6,7 +6,7 @@ import torch
 import torch.nn.functional as F
 from pathlib import Path
 
-from src.config import Config
+from src.config import Config, setup_logging
 from src.model import create_model
 from src.tokenizer_hf import HFTokenizer
 
@@ -44,9 +44,10 @@ def load_model(model_dir: str):
             n_kv_head=saved_config.get("n_kv_head", 2),
             block_size=saved_config.get("block_size", 1024),
             dropout=saved_config.get("dropout", 0.2),
-            attention_type=saved_config.get("attention_type", "gqa"),
             device=device,
         )
+        setup_logging(config.log_level, config.log_file)
+        config.seed_everything()
     else:
         config = Config(
             vocab_size=tokenizer.vocab_size,
@@ -55,9 +56,10 @@ def load_model(model_dir: str):
             n_layer=6,
             n_kv_head=2,
             block_size=1024,
-            attention_type="gqa",
             device=device,
         )
+        setup_logging(config.log_level, config.log_file)
+        config.seed_everything()
 
     # Create and load model
     model = create_model(config, tokenizer.vocab_size)

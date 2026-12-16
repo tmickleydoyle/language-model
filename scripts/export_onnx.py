@@ -94,7 +94,8 @@ def export_to_onnx(
 
     logger.info(f"Number of classes: {num_classes}")
 
-    config = Config(**config_dict)
+    config = Config.from_dict(config_dict)
+    config.seed_everything()
     config.device = 'cpu'
 
     model = create_classification_model(

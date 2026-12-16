@@ -1,0 +1,19 @@
+{
+  "best_val_loss": 4.810832934379578,
+  "best_val_ppl": 122.83388748713071,
+  "total_epochs": 20,
+  "training_time_minutes": 462.6562915523847,
+  "total_params": 53819404,
+  "vocab_size": 16000,
+  "base_model": "/Users/tmickleydoyle/Repos/language-model/autocomplete_model/best_model.pth",
+  "hyperparameters": {
+    "batch_size": 12,
+    "gradient_accumulation": 3,
+    "muon_lr": 3e-06,
+    "adamw_lr": 6e-07,
+    "weight_decay": 0.05,
+    "grad_clip": 1.0,
+    "warmup_ratio": 0.15,
+    "label_smoothing": 0.05
+  }
+}

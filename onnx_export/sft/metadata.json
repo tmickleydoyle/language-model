@@ -1,0 +1,22 @@
+{
+  "model_type": "sft",
+  "vocab_size": 16000,
+  "max_length": 512,
+  "n_embd": 512,
+  "n_head": 8,
+  "n_layer": 12,
+  "generation_defaults": {
+    "max_new_tokens": 100,
+    "temperature": 0.7,
+    "top_k": 50,
+    "stop_tokens": [
+      "<eos>"
+    ]
+  },
+  "special_tokens": {
+    "pad": 0,
+    "unk": 1,
+    "bos": 2,
+    "eos": 3
+  }
+}

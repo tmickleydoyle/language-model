@@ -10,37 +10,34 @@ from .gpt_classic import (
     MultiHeadAttention,
     FeedForward,
     TransformerBlock,
-    create_model as create_classic_model
+    create_model as create_classic_model,
 )
 
 from .gpt import (
     ModernGPTLanguageModel,
     GPTLanguageModel,  # Main export - now points to modern implementation
     GroupedQueryAttention,
-    MultiHeadLatentAttention,
-    SlidingWindowAttention,
-    ContextualPositionalEmbedding,
     MixtureOfExperts,
-    xSwiGLU,
     SwiGLU,
     RMSNorm,
     RotaryPositionalEmbedding,
     ModernTransformerBlock,
     create_model,
     create_modern_model,
-    create_optimal_model
 )
 
 from .recursive import (
     RecursiveGPTLanguageModel,
     RecursiveTransformerBlock,
     ConfidenceHead,
-    create_recursive_model
+    create_recursive_model,
 )
 
 from .classification import (
     GPTForSequenceClassification,
-    create_classification_model
+    GPTForRegression,
+    create_classification_model,
+    create_regression_model,
 )
 
 # Use modern implementation as default
@@ -73,41 +70,31 @@ __all__ = [
     "ClassicGPTLanguageModel",
     "RecursiveGPTLanguageModel",  # Recursive reasoning variant
     "GPTForSequenceClassification",  # Sequence classification
-
+    "GPTForRegression",  # Regression
     # Modern attention mechanisms
     "GroupedQueryAttention",
-    "MultiHeadLatentAttention",
-    "SlidingWindowAttention",
-
     # Position encodings
     "RotaryPositionalEmbedding",
-    "ContextualPositionalEmbedding",
-
     # Feedforward networks
-    "xSwiGLU",  # Modern default
     "SwiGLU",
     "MixtureOfExperts",
-
     # Recursive reasoning components
     "RecursiveTransformerBlock",
     "ConfidenceHead",
-
     # Other components
     "RMSNorm",
     "ModernTransformerBlock",
-
     # Classic components (for reference)
     "MultiHeadAttention",
     "FeedForward",
     "TransformerBlock",
     "Block",  # Alias for backwards compatibility
-
     # Factory functions
     "create_model",  # Modern by default
     "create_modern_model",
-    "create_optimal_model",  # Best defaults
     "create_classic_model",
     "create_recursive_model",  # Recursive variant
     "create_classification_model",  # Sequence classification
-    "create_model_factory"
+    "create_regression_model",  # Regression
+    "create_model_factory",
 ]

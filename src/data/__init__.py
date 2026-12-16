@@ -8,6 +8,7 @@ text data for model training and fine-tuning.
 from .dataset import TextDataset
 from .instruction_dataset import InstructionDataset, AlpacaDataset, create_instruction_dataset
 from .classification_dataset import ClassificationDataset
+from .token_dataset import TokenDataset, TokenFileWriter
 
 __all__ = [
     "TextDataset",
@@ -15,4 +16,6 @@ __all__ = [
     "AlpacaDataset",
     "create_instruction_dataset",
     "ClassificationDataset",
+    "TokenDataset",
+    "TokenFileWriter",
 ]
