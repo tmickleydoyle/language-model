@@ -169,6 +169,31 @@ class TestKeyValueCache:
 
         assert torch.equal(cached, uncached)
 
+    def test_logits_processor_and_end_token_steer_generation(self):
+        model = ModernGPTLanguageModel(make_config()).eval()
+        prompt = torch.randint(0, 200, (1, 5))
+        seen = []
+
+        def always_seven(idx, logits):
+            seen.append(idx.shape[1])
+            forced = torch.full_like(logits, float("-inf"))
+            forced[:, 7] = 0.0
+            return forced
+
+        free = model.generate(prompt, max_new_tokens=4, logits_processor=always_seven)
+        stopped = model.generate(
+            prompt, max_new_tokens=4, logits_processor=always_seven, eos_token_id=7
+        )
+
+        assert free[0, 5:].tolist() == [7, 7, 7, 7]
+        assert seen[:4] == [
+            5,
+            6,
+            7,
+            8,
+        ]  # the processor sees everything generated so far
+        assert stopped[0, 5:].tolist() == [7]  # stops as soon as the end token appears
+
     def test_generate_beyond_block_size(self):
         """Past the context window generation keeps going on a sliding window."""
         config = make_config(block_size=16)
