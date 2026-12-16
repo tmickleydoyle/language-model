@@ -4,6 +4,9 @@
 Loads a checkpoint trained by train_autocomplete.py and answers completion
 requests from ui/autocomplete.html. Standard library only; binds to localhost.
 
+Prompts sent from the UI are remembered (see TypedMemory) and suggested before
+the model is asked, so the page learns what you type without any training.
+
 Usage:
   python scripts/serve_autocomplete.py --checkpoint autocomplete_model_small/best_model.pth
   # then open http://127.0.0.1:8765
@@ -13,12 +16,13 @@ import argparse
 import json
 import logging
 import math
+import os
 import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 import torch
 
@@ -38,11 +42,106 @@ logger = logging.getLogger(__name__)
 TOKENIZER_PATH = PROJECT_ROOT / "models" / "tokenizer_autocomplete_16k"
 DEFAULT_CHECKPOINT = PROJECT_ROOT / "autocomplete_model" / "best_model.pth"
 UI_FILE = PROJECT_ROOT / "ui" / "autocomplete.html"
+# Under data/, which is gitignored: typed prompts are private.
+DEFAULT_MEMORY_FILE = PROJECT_ROOT / "data" / "typed_memory.jsonl"
 
 MAX_TEXT_CHARS = 20_000
 MAX_NEW_TOKENS = 64
 MAX_TEMPERATURE = 2.0
 MAX_BODY_BYTES = 1_000_000
+
+
+class TypedMemory:
+    """Prompts the user has sent, suggested again when they start retyping them.
+
+    This is how the UI learns in real time: a prompt is stored once and is
+    available immediately, with no gradient step and no effect on the model.
+    A suggestion is made when the text being typed ends with the beginning of
+    some part of a remembered prompt; the longest such match wins, then the
+    most recent prompt.
+
+    Entries are kept in a JSONL file with the same {"text": ...} records as the
+    training corpora, so they survive restarts and can be trained on later.
+    """
+
+    MIN_MATCH_CHARS = 8
+    MATCH_WINDOW_CHARS = 200
+    MAX_SUGGESTION_CHARS = 120
+    MAX_ENTRIES = 5000
+
+    def __init__(self, path: Optional[Path] = None) -> None:
+        self.path = path
+        self._entries: List[str] = []
+        self._lock = threading.Lock()
+        if path is not None and path.exists():
+            with open(path, "r", encoding="utf-8") as f:
+                self._entries = [json.loads(line)["text"] for line in f if line.strip()]
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def add(self, text: str) -> bool:
+        """Remember a prompt; returns False if it is too short to be useful."""
+        text = text.strip()
+        if len(text) < self.MIN_MATCH_CHARS:
+            return False
+        with self._lock:
+            if text in self._entries:
+                self._entries.remove(text)
+            self._entries.append(text)
+            del self._entries[: -self.MAX_ENTRIES]
+            self._save()
+        return True
+
+    def clear(self) -> None:
+        """Forget everything."""
+        with self._lock:
+            self._entries = []
+            self._save()
+
+    def suggest(self, text: str) -> Optional[str]:
+        """Continuation of ``text`` from a remembered prompt, if one matches."""
+        lowered = text.lower()
+        first = max(0, len(text) - self.MATCH_WINDOW_CHARS)
+        with self._lock:
+            entries = list(reversed(self._entries))
+        # Earlier starts are longer matches, so the first hit is the best one.
+        for start in range(first, len(text) - self.MIN_MATCH_CHARS + 1):
+            if not _starts_word(text, start):
+                continue
+            suffix = lowered[start:]
+            for entry in entries:
+                continuation = _continuation(entry, suffix)
+                if continuation:
+                    return continuation[: self.MAX_SUGGESTION_CHARS]
+        return None
+
+    def _save(self) -> None:
+        if self.path is None:
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = self.path.with_name(self.path.name + ".tmp")
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            for entry in self._entries:
+                f.write(json.dumps({"text": entry}) + "\n")
+        os.replace(tmp_path, self.path)
+
+
+def _starts_word(text: str, index: int) -> bool:
+    """Whether a word begins at ``index`` (matches never start mid-word)."""
+    return not text[index].isspace() and (index == 0 or text[index - 1].isspace())
+
+
+def _continuation(entry: str, lowered_suffix: str) -> Optional[str]:
+    """What follows ``lowered_suffix`` in ``entry``, matched at a word start."""
+    lowered_entry = entry.lower()
+    at = lowered_entry.find(lowered_suffix)
+    while at >= 0:
+        end = at + len(lowered_suffix)
+        if _starts_word(entry, at) and end < len(entry):
+            return entry[end:]
+        at = lowered_entry.find(lowered_suffix, at + 1)
+    return None
 
 
 class Completer:
@@ -174,16 +273,50 @@ def parse_request(payload: Any) -> Dict[str, Any]:
     if type(top_k) is not int or top_k < 1:
         raise ValueError("'top_k' must be a positive integer")
 
+    use_memory = payload.get("use_memory", True)
+    if not isinstance(use_memory, bool):
+        raise ValueError("'use_memory' must be true or false")
+
     return {
         "text": text,
         "max_new_tokens": max_new_tokens,
         "temperature": float(temperature),
         "top_k": top_k,
+        "use_memory": use_memory,
     }
 
 
-def make_handler(completer: Completer, ui_file: Path) -> type:
-    """Build the request handler class bound to one loaded model."""
+def parse_remember_request(payload: Any) -> str:
+    """Validate a /remember request body; raises ValueError with the reason."""
+    if not isinstance(payload, dict):
+        raise ValueError("body must be a JSON object")
+    text = payload.get("text")
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("'text' must be a non-empty string")
+    if len(text) > MAX_TEXT_CHARS:
+        raise ValueError(f"'text' is longer than {MAX_TEXT_CHARS} characters")
+    return text
+
+
+def suggest(
+    completer: Completer, memory: TypedMemory, use_memory: bool, **generation: Any
+) -> Dict[str, Any]:
+    """Suggest from memory when a remembered prompt matches, else from the model."""
+    if use_memory:
+        start = time.perf_counter()
+        remembered = memory.suggest(generation["text"])
+        if remembered is not None:
+            return {
+                "completion": remembered,
+                "tokens": 0,
+                "ms": round((time.perf_counter() - start) * 1000, 1),
+                "source": "memory",
+            }
+    return {**completer.complete(**generation), "source": "model"}
+
+
+def make_handler(completer: Completer, memory: TypedMemory, ui_file: Path) -> type:
+    """Build the request handler class bound to one loaded model and memory."""
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, status: int, body: bytes, content_type: str) -> None:
@@ -201,23 +334,33 @@ def make_handler(completer: Completer, ui_file: Path) -> type:
             if self.path in ("/", "/index.html"):
                 self._send(200, ui_file.read_bytes(), "text/html; charset=utf-8")
             elif self.path == "/info":
-                self._send_json(200, completer.info)
+                self._send_json(200, {**completer.info, "memory_entries": len(memory)})
             else:
                 self._send_json(404, {"error": "not found"})
 
+        def _read_json(self) -> Any:
+            length = int(self.headers.get("Content-Length", 0))
+            if not 0 < length <= MAX_BODY_BYTES:
+                raise ValueError("missing or oversized request body")
+            return json.loads(self.rfile.read(length))
+
         def do_POST(self) -> None:
-            if self.path != "/complete":
-                self._send_json(404, {"error": "not found"})
-                return
             try:
-                length = int(self.headers.get("Content-Length", 0))
-                if not 0 < length <= MAX_BODY_BYTES:
-                    raise ValueError("missing or oversized request body")
-                request = parse_request(json.loads(self.rfile.read(length)))
+                if self.path == "/complete":
+                    request = parse_request(self._read_json())
+                    self._send_json(200, suggest(completer, memory, **request))
+                elif self.path == "/remember":
+                    remembered = memory.add(parse_remember_request(self._read_json()))
+                    self._send_json(
+                        200, {"remembered": remembered, "memory_entries": len(memory)}
+                    )
+                elif self.path == "/forget":
+                    memory.clear()
+                    self._send_json(200, {"memory_entries": 0})
+                else:
+                    self._send_json(404, {"error": "not found"})
             except (ValueError, UnicodeDecodeError) as error:
                 self._send_json(400, {"error": str(error)})
-                return
-            self._send_json(200, completer.complete(**request))
 
         def log_message(self, format: str, *args: Any) -> None:
             logger.debug("%s - %s", self.address_string(), format % args)
@@ -231,6 +374,12 @@ def main() -> None:
     parser.add_argument("--tokenizer", type=Path, default=TOKENIZER_PATH)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument(
+        "--memory-file",
+        type=Path,
+        default=DEFAULT_MEMORY_FILE,
+        help="Where sent prompts are remembered between runs",
+    )
     parser.add_argument(
         "--device",
         default="cpu",
@@ -252,8 +401,13 @@ def main() -> None:
         f"(step {completer.info['step']}, val loss {completer.info['val_loss']})"
     )
 
+    memory = TypedMemory(args.memory_file)
+    logger.info(
+        f"Remembering sent prompts in {args.memory_file} ({len(memory)} so far)"
+    )
+
     server = ThreadingHTTPServer(
-        (args.host, args.port), make_handler(completer, UI_FILE)
+        (args.host, args.port), make_handler(completer, memory, UI_FILE)
     )
     logger.info(f"Autocomplete UI: http://{args.host}:{args.port}")
     try:
