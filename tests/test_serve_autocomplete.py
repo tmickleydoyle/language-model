@@ -13,7 +13,13 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
-from serve_autocomplete import Completer, make_handler, parse_request  # noqa: E402
+from serve_autocomplete import (  # noqa: E402
+    Completer,
+    TypedMemory,
+    make_handler,
+    parse_request,
+    suggest,
+)
 
 from src.config import Config  # noqa: E402
 from src.model.gpt import ModernGPTLanguageModel  # noqa: E402
@@ -127,6 +133,7 @@ class TestParseRequest:
             "max_new_tokens": 12,
             "temperature": 0.2,
             "top_k": 5,
+            "use_memory": True,
         }
 
     @pytest.mark.parametrize(
@@ -146,6 +153,7 @@ class TestParseRequest:
             {"text": "hi", "temperature": "hot"},
             {"text": "hi", "top_k": 0},
             {"text": "hi", "top_k": "5"},
+            {"text": "hi", "use_memory": "yes"},
         ],
     )
     def test_invalid_requests_are_rejected(self, payload):
@@ -153,11 +161,127 @@ class TestParseRequest:
             parse_request(payload)
 
 
+OHIO = "What is the capital of Ohio?"
+
+
+class TestTypedMemory:
+    def test_suggests_the_rest_of_a_remembered_prompt(self):
+        memory = TypedMemory()
+        assert memory.suggest("What is the capital of") is None
+
+        assert memory.add(OHIO)
+
+        assert memory.suggest("What is the capital of") == " Ohio?"
+        assert memory.suggest("What is the capital of ") == "Ohio?"
+
+    def test_completes_a_half_typed_word(self):
+        memory = TypedMemory()
+        memory.add(OHIO)
+
+        assert memory.suggest("What is the cap") == "ital of Ohio?"
+
+    def test_matches_ignore_case_and_text_before_the_match(self):
+        memory = TypedMemory()
+        memory.add(OHIO)
+
+        assert memory.suggest("Tell me, what is the capital of") == " Ohio?"
+
+    def test_matches_start_at_word_boundaries(self):
+        """'hat is the capital of' occurs inside the entry but is not a word start."""
+        memory = TypedMemory()
+        memory.add(OHIO)
+
+        assert (
+            memory.suggest("That is the capital of") == " Ohio?"
+        )  # "is the capital of"
+        assert memory.suggest("xhat is the cap") == "ital of Ohio?"  # "is the cap"
+        assert memory.suggest("somewhat is th") is None  # only "is th": too short
+
+    def test_short_or_complete_matches_give_nothing(self):
+        memory = TypedMemory()
+        memory.add(OHIO)
+
+        assert memory.suggest("What is") is None
+        assert memory.suggest(OHIO) is None
+
+    def test_longest_match_wins_then_most_recent(self):
+        memory = TypedMemory()
+        memory.add("What is the capital of Ohio?")
+        memory.add("What is the capital of Texas?")
+        memory.add("Please tell me what is the capital of France?")
+
+        assert memory.suggest("What is the capital of") == " France?"
+        assert memory.suggest("tell me what is the capital of") == " France?"
+        memory.add("What is the capital of Ohio?")  # sending again makes it most recent
+        assert memory.suggest("What is the capital of") == " Ohio?"
+        assert len(memory) == 3
+
+    def test_too_short_prompts_are_not_remembered(self):
+        memory = TypedMemory()
+
+        assert not memory.add("  hi  ")
+        assert len(memory) == 0
+
+    def test_long_suggestions_are_capped(self):
+        memory = TypedMemory()
+        memory.add("Remember this: " + "x" * 500)
+
+        assert len(memory.suggest("Remember this:")) == TypedMemory.MAX_SUGGESTION_CHARS
+
+    def test_oldest_entries_are_dropped_at_the_limit(self, monkeypatch):
+        monkeypatch.setattr(TypedMemory, "MAX_ENTRIES", 2)
+        memory = TypedMemory()
+        for city in ("Ohio", "Texas", "Maine"):
+            memory.add(f"The capital question about {city}")
+
+        assert len(memory) == 2
+        assert memory.suggest("The capital question about") == " Maine"
+
+    def test_persists_and_clears(self, tmp_path):
+        path = tmp_path / "nested" / "memory.jsonl"
+        TypedMemory(path).add(OHIO)
+
+        reloaded = TypedMemory(path)
+        assert reloaded.suggest("What is the capital of") == " Ohio?"
+        assert json.loads(path.read_text().strip()) == {"text": OHIO}
+
+        reloaded.clear()
+        assert len(TypedMemory(path)) == 0
+
+
+class TestSuggest:
+    def test_memory_is_consulted_before_the_model(self, completer, monkeypatch):
+        prompts = scripted(completer, monkeypatch, ids(" model"))
+        memory = TypedMemory()
+        memory.add(OHIO)
+        request = dict(
+            text="What is the capital of", max_new_tokens=6, temperature=0, top_k=1
+        )
+
+        hit = suggest(completer, memory, use_memory=True, **request)
+        bypassed = suggest(completer, memory, use_memory=False, **request)
+        miss = suggest(
+            completer, memory, use_memory=True, **{**request, "text": "Unrelated text"}
+        )
+
+        assert (hit["completion"], hit["source"], hit["tokens"]) == (
+            " Ohio?",
+            "memory",
+            0,
+        )
+        assert (bypassed["completion"], bypassed["source"]) == (" model", "model")
+        assert miss["source"] == "model"
+        assert len(prompts) == 2  # the model only ran when memory did not answer
+
+
 @pytest.fixture
 def base_url(completer, tmp_path):
     ui_file = tmp_path / "ui.html"
     ui_file.write_text("<html>ui</html>")
-    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(completer, ui_file))
+    memory = TypedMemory(tmp_path / "memory.jsonl")
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", 0), make_handler(completer, memory, ui_file)
+    )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     yield f"http://127.0.0.1:{server.server_address[1]}"
@@ -181,7 +305,7 @@ class TestHttp:
         with urllib.request.urlopen(base_url + "/") as response:
             assert response.read() == b"<html>ui</html>"
         with urllib.request.urlopen(base_url + "/info") as response:
-            assert json.loads(response.read()) == {"parameters": 1}
+            assert json.loads(response.read()) == {"parameters": 1, "memory_entries": 0}
 
     def test_complete_round_trip(self, base_url):
         status, body = post(
@@ -190,8 +314,31 @@ class TestHttp:
         )
 
         assert status == 200
-        assert set(body) == {"completion", "tokens", "ms"}
+        assert set(body) == {"completion", "tokens", "ms", "source"}
+        assert body["source"] == "model"
         assert body["tokens"] <= 3
+
+    def test_remember_then_complete_then_forget(self, base_url):
+        ask = json.dumps(
+            {"text": "What is the capital of", "max_new_tokens": 3}
+        ).encode()
+
+        status, body = post(base_url + "/remember", json.dumps({"text": OHIO}).encode())
+        assert (status, body) == (200, {"remembered": True, "memory_entries": 1})
+
+        status, body = post(base_url + "/complete", ask)
+        assert (body["completion"], body["source"]) == (" Ohio?", "memory")
+
+        status, body = post(base_url + "/forget", b"{}")
+        assert (status, body) == (200, {"memory_entries": 0})
+        assert post(base_url + "/complete", ask)[1]["source"] == "model"
+
+    @pytest.mark.parametrize("body", [b"not json", b"{}", b'{"text": 7}'])
+    def test_bad_remember_requests_get_400(self, base_url, body):
+        status, payload = post(base_url + "/remember", body)
+
+        assert status == 400
+        assert payload["error"]
 
     @pytest.mark.parametrize(
         "body", [b"not json", b"{}", b'{"text": "hi", "top_k": 0}']

@@ -120,6 +120,13 @@ python scripts/serve_autocomplete.py --checkpoint autocomplete_model_small/best_
 Type a prompt and a grey suggestion appears inline; Tab accepts it, Esc dismisses
 it. The server uses only the standard library and binds to localhost.
 
+Pressing Enter sends the prompt, which also remembers it: the next time you start
+typing the same words, the rest is suggested from memory (shown in blue) instead
+of by the model. This is instant and does not change the model. Untick "Suggest
+from memory" to compare with the model alone, or "Forget all" to clear it.
+Remembered prompts are stored in `data/typed_memory.jsonl` (gitignored), in the
+same format as the training corpora.
+
 ## Project Structure
 
 ```

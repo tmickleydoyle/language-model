@@ -36,6 +36,7 @@
   }
   .mirror { color: transparent; pointer-events: none; }
   #ghost { color: var(--ghost); }
+  #ghost.from-memory { color: var(--accent); opacity: 0.75; }
   #input {
     width: 100%; height: 100%; resize: none; outline: none;
     background: transparent; color: var(--text); caret-color: var(--text);
@@ -54,6 +55,16 @@
     background: var(--panel); color: var(--text); font: inherit;
   }
   .controls input[type=range] { width: 180px; accent-color: var(--accent); }
+  .memory { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 20px; font-size: 13px; color: var(--muted); }
+  .memory label { display: flex; align-items: center; gap: 6px; color: var(--text); }
+  .memory input[type=checkbox] { accent-color: var(--accent); }
+  .memory button, #send {
+    padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px;
+    background: var(--panel); color: var(--text); font: inherit; font-size: 13px; cursor: pointer;
+  }
+  .memory button:hover, #send:hover { border-color: var(--accent); }
+  #sent { margin: 12px 0 0; padding-left: 20px; font-size: 13px; color: var(--muted); }
+  #sent:empty { display: none; }
   .examples { margin-top: 24px; }
   .examples h2 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 0 0 8px; }
   .examples button {
@@ -75,9 +86,17 @@
       placeholder="Start typing a coding prompt…"></textarea>
   </div>
   <div class="hint">
-    <span><kbd>Tab</kbd> accept &nbsp; <kbd>Esc</kbd> dismiss</span>
+    <span><kbd>Tab</kbd> accept &nbsp; <kbd>Esc</kbd> dismiss &nbsp; <kbd>Enter</kbd> send &nbsp; <kbd>Shift</kbd>+<kbd>Enter</kbd> new line</span>
     <span id="status" role="status" aria-live="polite"></span>
   </div>
+
+  <div class="memory">
+    <button type="button" id="send">Send</button>
+    <label><input type="checkbox" id="use-memory" checked> Suggest from memory</label>
+    <span id="memory-count"></span>
+    <button type="button" id="forget">Forget all</button>
+  </div>
+  <ol id="sent" reversed aria-label="Prompts sent in this session"></ol>
 
   <div class="controls">
     <label>Suggestion length (tokens)
@@ -111,9 +130,13 @@ const maxTokens = document.getElementById("max-tokens");
 const temperature = document.getElementById("temperature");
 const temperatureValue = document.getElementById("temperature-value");
 const topK = document.getElementById("top-k");
+const useMemory = document.getElementById("use-memory");
+const memoryCount = document.getElementById("memory-count");
+const sentList = document.getElementById("sent");
 
 const DEBOUNCE_MS = 200;
 const MIN_CHARS = 3;
+const SENT_SHOWN = 5;
 let timer = null;
 let inFlight = null;   // AbortController of the request being waited on
 
@@ -122,10 +145,27 @@ function setStatus(message, isError = false) {
   statusLine.classList.toggle("error", isError);
 }
 
-function setGhost(text) {
+function setGhost(text, source = "model") {
   typed.textContent = input.value;
   ghost.textContent = text;
+  ghost.classList.toggle("from-memory", source === "memory");
   mirror.scrollTop = input.scrollTop;
+}
+
+function setMemoryCount(entries) {
+  memoryCount.textContent = entries + (entries === 1 ? " prompt remembered" : " prompts remembered");
+}
+
+async function postJson(path, payload, signal) {
+  const response = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    signal,
+    body: JSON.stringify(payload),
+  });
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error || "Request failed (" + response.status + ")");
+  return body;
 }
 
 function clampedInt(element, fallback) {
@@ -157,24 +197,18 @@ async function requestCompletion() {
   inFlight = controller;
   setStatus("Thinking…");
   try {
-    const response = await fetch("/complete", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: controller.signal,
-      body: JSON.stringify({
-        text,
-        max_new_tokens: clampedInt(maxTokens, 12),
-        temperature: Number(temperature.value),
-        top_k: clampedInt(topK, 5),
-      }),
-    });
-    const body = await response.json();
-    if (!response.ok) throw new Error(body.error || "Request failed (" + response.status + ")");
+    const body = await postJson("/complete", {
+      text,
+      max_new_tokens: clampedInt(maxTokens, 12),
+      temperature: Number(temperature.value),
+      top_k: clampedInt(topK, 5),
+      use_memory: useMemory.checked,
+    }, controller.signal);
     if (input.value !== text) return;   // the text moved on while we waited
-    setGhost(body.completion);
-    setStatus(body.completion
-      ? body.tokens + " tokens · " + Math.round(body.ms) + " ms"
-      : "No suggestion");
+    setGhost(body.completion, body.source);
+    if (!body.completion) setStatus("No suggestion");
+    else if (body.source === "memory") setStatus("From memory");
+    else setStatus("Model · " + body.tokens + " tokens · " + Math.round(body.ms) + " ms");
   } catch (error) {
     if (error.name === "AbortError") return;
     setStatus(error.message || "Could not reach the server", true);
@@ -183,11 +217,36 @@ async function requestCompletion() {
   }
 }
 
+// Sending a prompt is what teaches the memory: it is stored on the server and
+// suggested the next time the same words are typed.
+async function sendPrompt() {
+  const text = input.value.trim();
+  if (!text) return;
+  cancelPending();
+  try {
+    const body = await postJson("/remember", { text });
+    setMemoryCount(body.memory_entries);
+    const item = document.createElement("li");
+    item.textContent = text;
+    sentList.prepend(item);
+    while (sentList.children.length > SENT_SHOWN) sentList.lastElementChild.remove();
+    input.value = "";
+    setGhost("");
+    setStatus(body.remembered ? "Sent and remembered" : "Sent (too short to remember)");
+  } catch (error) {
+    setStatus(error.message || "Could not reach the server", true);
+  }
+  input.focus();
+}
+
 input.addEventListener("input", scheduleCompletion);
 input.addEventListener("click", scheduleCompletion);
 input.addEventListener("scroll", () => { mirror.scrollTop = input.scrollTop; });
 input.addEventListener("keydown", (event) => {
-  if (event.key === "Tab" && ghost.textContent) {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    sendPrompt();
+  } else if (event.key === "Tab" && ghost.textContent) {
     event.preventDefault();
     input.value += ghost.textContent;
     input.scrollTop = input.scrollHeight;
@@ -206,9 +265,21 @@ input.addEventListener("keydown", (event) => {
 temperature.addEventListener("input", () => {
   temperatureValue.textContent = Number(temperature.value).toFixed(2);
 });
-for (const control of [maxTokens, temperature, topK]) {
+for (const control of [maxTokens, temperature, topK, useMemory]) {
   control.addEventListener("change", scheduleCompletion);
 }
+document.getElementById("send").addEventListener("click", sendPrompt);
+document.getElementById("forget").addEventListener("click", async () => {
+  try {
+    const body = await postJson("/forget", {});
+    setMemoryCount(body.memory_entries);
+    sentList.replaceChildren();
+    setStatus("Memory cleared");
+    scheduleCompletion();
+  } catch (error) {
+    setStatus(error.message || "Could not reach the server", true);
+  }
+});
 for (const button of document.querySelectorAll(".examples button")) {
   button.addEventListener("click", () => {
     input.value = button.textContent;
@@ -224,6 +295,7 @@ fetch("/info").then((response) => response.json()).then((info) => {
   if (info.step != null) parts.push("step " + info.step.toLocaleString());
   parts.push("context " + info.block_size + " tokens");
   document.getElementById("model-info").textContent = parts.join(" · ");
+  setMemoryCount(info.memory_entries);
 }).catch(() => {
   document.getElementById("model-info").textContent = "Could not load model info.";
 });
