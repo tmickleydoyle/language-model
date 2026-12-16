@@ -224,6 +224,7 @@ def train(
     cfg: TrainConfig,
     resume: Optional[str] = None,
     on_eval: Optional[EvalCallback] = None,
+    init_from: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Train a language model.
 
@@ -234,6 +235,10 @@ def train(
             latest_checkpoint.pth when it matches the architecture.
         on_eval: Called on the main process after every evaluation with
             (model, step, metrics)
+        init_from: Checkpoint whose weights start a new run, for example to
+            continue a model on different data. Unlike ``resume``, the
+            optimizer, step counter and best loss start fresh. Ignored when
+            the run resumes from a checkpoint of its own.
 
     Returns:
         Summary with the best validation loss, the step reached and the
@@ -301,6 +306,10 @@ def train(
             # restart from a seed derived from the step they resume at.
             sampler.manual_seed(cfg.seed + rank + 1_000_003 * step)
         logger.info(f"Resumed from {resume_path} at step {step}")
+    elif init_from is not None:
+        checkpoint = torch.load(init_from, map_location=device, weights_only=False)
+        model.load_state_dict(checkpoint["model_state_dict"])
+        logger.info(f"Initialised weights from {init_from}")
 
     if is_main:
         archive_incompatible_best_model(output_dir, model_config)

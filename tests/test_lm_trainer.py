@@ -242,6 +242,52 @@ class TestTrain:
 
         assert [entry["step"] for entry in summary["history"]] == [3, 6]
 
+    def test_init_from_starts_a_fresh_run_with_the_given_weights(
+        self, data_dir, tmp_path
+    ):
+        source = tmp_path / "source"
+        train(model_config(), train_config(data_dir, source, max_steps=3))
+        source_weights = torch.load(
+            source / "latest_checkpoint.pth", weights_only=False
+        )
+
+        # Zero learning rates: whatever the new run saves is what it started from.
+        summary = train(
+            model_config(),
+            train_config(
+                data_dir,
+                tmp_path / "target",
+                max_steps=2,
+                eval_interval=1,
+                muon_lr=0.0,
+                adamw_lr=0.0,
+                weight_decay=0.0,
+            ),
+            init_from=str(source / "latest_checkpoint.pth"),
+        )
+
+        target = torch.load(
+            tmp_path / "target" / "latest_checkpoint.pth", weights_only=False
+        )
+        assert target["step"] == 2
+        assert [entry["step"] for entry in summary["history"]] == [1, 2]
+        for key, value in source_weights["model_state_dict"].items():
+            assert torch.equal(target["model_state_dict"][key], value), key
+
+    def test_own_checkpoint_takes_precedence_over_init_from(self, data_dir, tmp_path):
+        source = tmp_path / "source"
+        train(model_config(), train_config(data_dir, source, max_steps=3))
+        output_dir = tmp_path / "run"
+        train(model_config(), train_config(data_dir, output_dir, max_steps=3))
+
+        summary = train(
+            model_config(),
+            train_config(data_dir, output_dir, max_steps=6),
+            init_from=str(source / "latest_checkpoint.pth"),
+        )
+
+        assert [entry["step"] for entry in summary["history"]] == [3, 6]
+
     def test_early_stopping(self, data_dir, tmp_path):
         """With zero learning rates nothing improves after the first evaluation."""
         summary = train(

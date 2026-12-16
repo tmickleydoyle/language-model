@@ -6,8 +6,10 @@ sequence per split. Prompts are streamed from disk and written as they are
 tokenized, so memory use does not depend on corpus size.
 
 Output: data/tokenized_autocomplete/{train,val}.bin and meta.json
+(use --data-dir and --output-dir for another corpus)
 """
 
+import argparse
 import json
 import logging
 import sys
@@ -138,11 +140,16 @@ def pretokenize(data_dir: Path, tokenizer_path: Path, output_dir: Path) -> None:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Pre-tokenize autocomplete data")
+    parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
+    parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR)
+    args = parser.parse_args()
+
     logger.info("=" * 60)
     logger.info("Pre-tokenizing Autocomplete Data")
     logger.info("=" * 60)
 
-    pretokenize(DATA_DIR, TOKENIZER_PATH, OUTPUT_DIR)
+    pretokenize(args.data_dir, TOKENIZER_PATH, args.output_dir)
 
     logger.info("Pre-tokenization complete!")
 
