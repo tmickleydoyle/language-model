@@ -99,6 +99,9 @@ class TrainConfig:
     # Share of the machine's memory a run may need on a CPU or Apple GPU, where
     # running out means swapping until the machine stops responding. 0: no check.
     max_memory_fraction: float = 0.6
+    # Largest attention score a model without QK-norm may reach. Past it the
+    # queries and keys of the head are scaled back after the update. 0: no limit.
+    max_attention_score: float = 100.0
     seed: int = 42
 
 
@@ -351,6 +354,10 @@ def train(
         )
 
     model = GPTLanguageModel(model_config).to(device)
+    # QK-norm keeps the attention scores bounded by itself.
+    clip_scores = not model_config.qk_norm and cfg.max_attention_score > 0
+    if clip_scores:
+        model.record_attention_scores()
     optimizer = create_muon_optimizer(
         model,
         muon_lr=cfg.muon_lr,
@@ -482,6 +489,12 @@ def train(
         )
         scaler.step(optimizer)
         scaler.update()
+        if clip_scores:
+            if distributed:
+                # Every process has to scale its copy of the weights alike
+                for block in model.blocks:
+                    dist.all_reduce(block.attention.largest_score, op=dist.ReduceOp.MAX)
+            model.clip_attention_scores(cfg.max_attention_score)
         optimizer.zero_grad(set_to_none=True)
         step += 1
 
@@ -492,6 +505,11 @@ def train(
                 f"loss {running_loss.item() / cfg.log_interval:.4f} | "
                 f"lr {optimizer.lr:.2e} | "
                 f"{(step - start_step) * tokens_per_step / elapsed:,.0f} tok/s"
+                + (
+                    f" | largest attention score {model.largest_attention_score():.0f}"
+                    if clip_scores
+                    else ""
+                )
             )
             running_loss.zero_()
 

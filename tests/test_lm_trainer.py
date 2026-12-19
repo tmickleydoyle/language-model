@@ -276,6 +276,58 @@ class TestMuonBatching:
             assert torch.allclose(whole, split, atol=1e-6)
 
 
+class TestAttentionScoreLimit:
+    def clips(self, data_dir, tmp_path, monkeypatch, config, **settings) -> list:
+        """The limits a run clipped its attention scores to, one per update."""
+        limits = []
+        monkeypatch.setattr(
+            lm_trainer.GPTLanguageModel,
+            "clip_attention_scores",
+            lambda model, max_score: limits.append(max_score),
+        )
+        train(config, train_config(data_dir, tmp_path / "run", **settings))
+        return limits
+
+    def test_a_model_without_qk_norm_is_clipped_after_every_update(
+        self, data_dir, tmp_path, monkeypatch
+    ):
+        limits = self.clips(
+            data_dir, tmp_path, monkeypatch, model_config(qk_norm=False)
+        )
+
+        assert limits == [100.0] * 6
+
+    def test_qk_norm_needs_no_clipping(self, data_dir, tmp_path, monkeypatch):
+        assert self.clips(data_dir, tmp_path, monkeypatch, model_config()) == []
+
+    def test_the_limit_can_be_turned_off(self, data_dir, tmp_path, monkeypatch):
+        limits = self.clips(
+            data_dir,
+            tmp_path,
+            monkeypatch,
+            model_config(qk_norm=False),
+            max_attention_score=0.0,
+        )
+
+        assert limits == []
+
+    def test_scores_stay_near_the_limit(self, data_dir, tmp_path):
+        """What is recorded is one update past the last clip, so a little over."""
+        seen = []
+
+        train(
+            model_config(qk_norm=False),
+            train_config(
+                data_dir, tmp_path / "run", max_steps=40, max_attention_score=2.0
+            ),
+            on_eval=lambda model, step, metrics: seen.append(
+                model.largest_attention_score()
+            ),
+        )
+
+        assert seen and 0.0 < max(seen) < 3.0
+
+
 class TestTrain:
     def test_learns_and_writes_artifacts(self, data_dir, tmp_path):
         output_dir = tmp_path / "run"

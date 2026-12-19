@@ -394,6 +394,82 @@ class TestLlamaCompatibility:
         assert not torch.allclose(logits[0], logits[1], atol=1e-3)
 
 
+class TestAttentionScoreClipping:
+    """Without QK-norm nothing bounds the attention scores; training clips them."""
+
+    def model(self, **overrides) -> GPTLanguageModel:
+        model = GPTLanguageModel(make_config(qk_norm=False, **overrides)).train()
+        randomize(model)
+        model.record_attention_scores()
+        return model
+
+    def scores(self, model: GPTLanguageModel, tokens: torch.Tensor) -> torch.Tensor:
+        """Every block's largest score per head, measured by one training pass."""
+        model(tokens)
+        return torch.stack([b.attention.largest_score.clone() for b in model.blocks])
+
+    def test_the_largest_score_of_each_head_is_recorded(self):
+        model = self.model(n_kv_head=4)
+        tokens = torch.randint(0, 200, (2, 24))
+        attention = model.blocks[0].attention
+
+        recorded = self.scores(model, tokens)[0]
+
+        x = model.blocks[0].attention_norm(model.token_embedding(tokens[:1]))
+        q = attention.q_proj(x).view(1, 24, 4, 16).transpose(1, 2)
+        k = attention.k_proj(x).view(1, 24, 4, 16).transpose(1, 2)
+        expected = attention.rope(q) @ attention.rope(k).transpose(-1, -2) / 4.0
+        expected = expected.masked_fill(~torch.ones(24, 24, dtype=torch.bool).tril(), 0)
+        assert torch.allclose(recorded, expected.abs().amax(dim=(0, 2, 3)), rtol=1e-4)
+        assert model.largest_attention_score() == pytest.approx(
+            max(float(b.attention.largest_score.max()) for b in model.blocks)
+        )
+
+    def test_a_head_over_the_limit_is_brought_back_to_it(self):
+        model = self.model(n_kv_head=4)
+        tokens = torch.randint(0, 200, (2, 24))
+        before = self.scores(model, tokens)[0]
+        limit = float(before.median())
+
+        model.clip_attention_scores(limit)
+
+        after = self.scores(model, tokens)[0]
+        assert (before > limit).any() and (before < limit).any()
+        assert torch.allclose(after, before.clamp(max=limit), rtol=1e-4)
+
+    def test_heads_that_share_keys_all_end_up_under_the_limit(self):
+        model = self.model(n_kv_head=2)
+        tokens = torch.randint(0, 200, (2, 24))
+        before = self.scores(model, tokens)[0]
+        limit = 0.5 * float(before.min())
+
+        model.clip_attention_scores(limit)
+
+        after = self.scores(model, tokens)[0]
+        assert float(after.max()) == pytest.approx(limit, rel=1e-4)
+        assert (after <= limit * (1 + 1e-4)).all()
+
+    def test_scores_under_the_limit_leave_the_weights_alone(self):
+        model = self.model()
+        self.scores(model, torch.randint(0, 200, (2, 24)))
+        weights = model.blocks[0].attention.q_proj.weight.clone()
+
+        model.clip_attention_scores(1e9)
+
+        assert torch.equal(model.blocks[0].attention.q_proj.weight, weights)
+
+    def test_nothing_is_recorded_unasked_or_outside_training(self):
+        tokens = torch.randint(0, 200, (2, 24))
+        unasked = GPTLanguageModel(make_config(qk_norm=False)).train()
+        evaluating = self.model().eval()
+
+        unasked(tokens)
+        evaluating(tokens)
+
+        assert unasked.largest_attention_score() == 0.0
+        assert evaluating.largest_attention_score() == 0.0
+
+
 class TestCheckpointVersioning:
     def test_round_trip(self):
         config = make_config()

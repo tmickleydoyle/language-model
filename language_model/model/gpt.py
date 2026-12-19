@@ -41,6 +41,9 @@ LOSS_CHUNK_ELEMENTS = 2**25
 # Target id of a position that carries no loss (the default of F.cross_entropy).
 IGNORE_INDEX = -100
 
+# Positions of one sequence on which the largest attention score is measured
+SCORE_SAMPLE = 1024
+
 
 class VersionedModule(nn.Module):
     """Module whose state dict records the architecture version it was saved with."""
@@ -148,6 +151,8 @@ class GroupedQueryAttention(nn.Module):
         rope: Position table to share with other layers (created if omitted)
     """
 
+    largest_score: torch.Tensor
+
     def __init__(
         self, config: Any, rope: Optional[RotaryPositionalEmbedding] = None
     ) -> None:
@@ -171,6 +176,13 @@ class GroupedQueryAttention(nn.Module):
         if self.qk_norm:
             self.q_norm = RMSNorm(self.head_dim)
             self.k_norm = RMSNorm(self.head_dim)
+
+        # The largest attention score of each query head in the last training
+        # batch, kept when record_scores is on (see clip_scores).
+        self.record_scores = False
+        self.register_buffer(
+            "largest_score", torch.zeros(self.n_head), persistent=False
+        )
 
         self.rope = (
             rope
@@ -206,6 +218,8 @@ class GroupedQueryAttention(nn.Module):
             q, k = self.q_norm(q), self.k_norm(k)
         q = self.rope(q, offset=past_len)
         k = self.rope(k, offset=past_len)
+        if self.record_scores and self.training:
+            self._record_largest_scores(q, k)
 
         if cache is not None:
             if past_len:
@@ -237,6 +251,36 @@ class GroupedQueryAttention(nn.Module):
 
         out = out.transpose(1, 2).reshape(batch_size, seq_len, self.n_embd)
         return self.o_proj(out)
+
+    @torch.no_grad()
+    def _record_largest_scores(self, q: torch.Tensor, k: torch.Tensor) -> None:
+        """Measure each query head's largest score on the batch's first sequence."""
+        length = min(q.shape[2], SCORE_SAMPLE)
+        queries = q[:1, :, :length].float()
+        keys = self._expand_kv(k[:1, :, :length]).float()
+        scores = queries @ keys.transpose(-1, -2) / math.sqrt(self.head_dim)
+        allowed = torch.ones(length, length, dtype=torch.bool, device=q.device).tril()
+        self.largest_score.copy_(
+            scores.masked_fill(~allowed, 0.0).abs().amax(dim=(0, 2, 3))
+        )
+
+    @torch.no_grad()
+    def clip_scores(self, max_score: float) -> None:
+        """Scale down the queries and keys of heads whose scores exceed ``max_score``.
+
+        A head whose largest recorded score is ``s > max_score`` has its query
+        and key projections each multiplied by ``sqrt(max_score / s)``, which
+        brings that score back to ``max_score`` and changes nothing else about
+        what the head attends to. Key/value heads are shared, so one takes the
+        factor of the query head in its group that needs the most.
+        """
+        shrink = (max_score / self.largest_score.clamp_min(1e-12)).clamp(max=1.0)
+        if not bool((shrink < 1.0).any()):
+            return
+        per_query = shrink.sqrt().repeat_interleave(self.head_dim)
+        self.q_proj.weight.mul_(per_query[:, None])
+        per_key = shrink.view(self.n_kv_head, self.n_rep).amin(dim=1).sqrt()
+        self.k_proj.weight.mul_(per_key.repeat_interleave(self.head_dim)[:, None])
 
 
 class SwiGLU(nn.Module):
@@ -412,6 +456,25 @@ class GPTLanguageModel(VersionedModule):
     def _count_parameters(self) -> int:
         """Count trainable parameters."""
         return sum(p.numel() for p in self.parameters() if p.requires_grad)
+
+    def record_attention_scores(self) -> None:
+        """From now on, keep each head's largest attention score while training."""
+        for block in self.blocks:
+            block.attention.record_scores = True
+
+    def largest_attention_score(self) -> float:
+        """The largest attention score recorded in the last training batch."""
+        return max(float(block.attention.largest_score.max()) for block in self.blocks)
+
+    def clip_attention_scores(self, max_score: float) -> None:
+        """Bring every head's attention scores back under ``max_score``.
+
+        Without QK-norm nothing bounds the scores, and an optimizer that takes
+        steps of a fixed size, as Muon does, grows them until attention
+        saturates and training breaks down.
+        """
+        for block in self.blocks:
+            block.attention.clip_scores(max_score)
 
     def forward(
         self,
