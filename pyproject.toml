@@ -28,9 +28,12 @@ dependencies = [
 
 [project.optional-dependencies]
 # Downloading the training data
-data = ["datasets>=2.14"]
+data = ["datasets>=2.14", "huggingface_hub>=0.20"]
 # Exporting models to ONNX
 onnx = ["onnx>=1.15", "onnxruntime>=1.17"]
+# Exporting models as a Llama for transformers, MLX and llama.cpp, and
+# checking the export against transformers' own Llama
+llama = ["safetensors>=0.4", "gguf>=0.10", "transformers>=4.40"]
 dev = ["pytest>=7.4", "ruff>=0.13", "mypy>=1.10"]
 
 [project.urls]
