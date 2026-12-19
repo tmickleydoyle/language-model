@@ -6,6 +6,27 @@ from typing import Any, Optional, Union
 
 from tokenizers import Tokenizer
 
+# Special tokens of a code model, after the four every tokenizer has. The names
+# are the ones llama.cpp looks for (fill-in-the-middle, repository and file
+# markers, ChatML turns, tool calls), so an exported model works behind its
+# /infill and chat endpoints as it is. The reserved ones are there because a
+# token added later changes the vocabulary size, and with it every checkpoint.
+CODE_SPECIAL_TOKENS = [
+    "<|fim_prefix|>",
+    "<|fim_middle|>",
+    "<|fim_suffix|>",
+    "<|fim_pad|>",
+    "<|repo_name|>",
+    "<|file_sep|>",
+    "<|im_start|>",
+    "<|im_end|>",
+    "<tool_call>",
+    "</tool_call>",
+    "<tool_response>",
+    "</tool_response>",
+    *(f"<|reserved_{index}|>" for index in range(16)),
+]
+
 
 class HFTokenizer:
     """A BPE tokenizer loaded from ``tokenizer.json``, with its special tokens."""
@@ -24,6 +45,8 @@ class HFTokenizer:
     def __init__(self, tokenizer_path: Optional[Union[str, Path]] = None) -> None:
         """Initialize tokenizer, optionally loading from path."""
         self._tokenizer: Any = None
+        # The same tokenizer, reading the names of special tokens as text
+        self._literal: Any = None
         # Identifies the tokenizer file, so data and models can say which
         # tokenizer they were made with.
         self.fingerprint: Optional[str] = None
@@ -49,6 +72,8 @@ class HFTokenizer:
             raise FileNotFoundError(f"Tokenizer not found at {tokenizer_file}")
 
         self._tokenizer = Tokenizer.from_file(str(tokenizer_file))
+        self._literal = Tokenizer.from_file(str(tokenizer_file))
+        self._literal.encode_special_tokens = True
         self.fingerprint = hashlib.sha256(tokenizer_file.read_bytes()).hexdigest()[:16]
 
         # Verify special tokens
@@ -82,10 +107,33 @@ class HFTokenizer:
         """Return vocabulary size."""
         return self._tokenizer.get_vocab_size()
 
+    @property
+    def has_code_tokens(self) -> bool:
+        """Whether the tokenizer was trained with ``CODE_SPECIAL_TOKENS``."""
+        return self._tokenizer.token_to_id(CODE_SPECIAL_TOKENS[0]) is not None
+
+    def special_id(self, token: str) -> int:
+        """The id of a special token such as ``<|fim_prefix|>``."""
+        token_id = self._tokenizer.token_to_id(token)
+        if token_id is None:
+            raise ValueError(
+                f"The tokenizer has no {token} token. A code model needs one "
+                "trained with train_autocomplete_tokenizer.py --code-tokens."
+            )
+        return token_id
+
     def encode(self, text: str) -> list:
         """Encode text to token IDs."""
         encoded = self._tokenizer.encode(text)
         return encoded.ids
+
+    def encode_literal(self, text: str) -> list:
+        """Encode text in which the name of a special token is just characters.
+
+        Source code and anything a user typed go through here: a file that
+        contains the string ``<eos>`` must not end the sequence.
+        """
+        return self._literal.encode(text).ids
 
     def decode(self, token_ids: list, skip_special_tokens: bool = False) -> str:
         """Decode token IDs to text."""
