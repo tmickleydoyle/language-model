@@ -3,7 +3,8 @@
 One block design is used at every scale; only the numbers in the config change:
 
 - pre-norm residual blocks with RMSNorm
-- grouped-query attention with QK-norm and rotary position embeddings (RoPE)
+- grouped-query attention with rotary position embeddings (RoPE) and, unless
+  ``config.qk_norm`` is off, QK-norm. Without QK-norm the model is a Llama.
 - SwiGLU feed-forward, or a mixture of SwiGLU experts when ``config.use_moe``
 - tied input/output embeddings
 - key/value caching for generation, optional gradient checkpointing for training
@@ -36,6 +37,9 @@ KVCache = List[Dict[str, torch.Tensor]]
 # Full logits are batch * seq * vocab floats, which outgrows every other
 # activation as the vocabulary and context grow.
 LOSS_CHUNK_ELEMENTS = 2**25
+
+# Target id of a position that carries no loss (the default of F.cross_entropy).
+IGNORE_INDEX = -100
 
 
 class VersionedModule(nn.Module):
@@ -133,7 +137,7 @@ class RotaryPositionalEmbedding(nn.Module):
 
 
 class GroupedQueryAttention(nn.Module):
-    """Causal grouped-query attention with QK-norm and RoPE.
+    """Causal grouped-query attention with RoPE and optional QK-norm.
 
     Uses ``n_kv_head`` key/value heads shared across ``n_head`` query heads, which
     shrinks the key/value projections and the generation cache by
@@ -163,8 +167,10 @@ class GroupedQueryAttention(nn.Module):
         self.o_proj = nn.Linear(config.n_embd, config.n_embd, bias=False)
         self.o_proj._is_residual_projection = True  # type: ignore[assignment]
 
-        self.q_norm = RMSNorm(self.head_dim)
-        self.k_norm = RMSNorm(self.head_dim)
+        self.qk_norm = config.qk_norm
+        if self.qk_norm:
+            self.q_norm = RMSNorm(self.head_dim)
+            self.k_norm = RMSNorm(self.head_dim)
 
         self.rope = (
             rope
@@ -196,8 +202,10 @@ class GroupedQueryAttention(nn.Module):
         q, k, v = q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
 
         past_len = cache["k"].shape[2] if cache else 0
-        q = self.rope(self.q_norm(q), offset=past_len)
-        k = self.rope(self.k_norm(k), offset=past_len)
+        if self.qk_norm:
+            q, k = self.q_norm(q), self.k_norm(k)
+        q = self.rope(q, offset=past_len)
+        k = self.rope(k, offset=past_len)
 
         if cache is not None:
             if past_len:
@@ -417,7 +425,8 @@ class GPTLanguageModel(VersionedModule):
 
         Args:
             idx: Token ids of shape (batch, seq)
-            targets: Next-token ids of shape (batch, seq); enables the loss
+            targets: Next-token ids of shape (batch, seq); enables the loss.
+                Positions whose target is ``IGNORE_INDEX`` carry no loss.
             kv_cache: One dict per layer, as built by ``generate``. When given,
                 ``idx`` holds only the tokens that are not in the cache yet.
             label_smoothing: Label smoothing applied to the cross-entropy loss
@@ -488,7 +497,7 @@ class GPTLanguageModel(VersionedModule):
                 total = total + self._chunk_loss_sum(
                     hidden[chunk], targets[chunk], label_smoothing
                 )
-        return total / targets.numel()
+        return total / (targets != IGNORE_INDEX).sum()
 
     def _hidden_states(
         self, idx: torch.Tensor, kv_cache: Optional[KVCache] = None
