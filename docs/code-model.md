@@ -290,7 +290,8 @@ before, after = "export const limit = ", "\n"
 prompt = f"<|fim_prefix|>{before}<|fim_suffix|>{after}<|fim_middle|>"
 inputs = tokenizer(prompt, return_tensors="pt")
 output = model.generate(**inputs, max_new_tokens=32, do_sample=False)
-print(tokenizer.decode(output[0, inputs.input_ids.shape[1] :], skip_special_tokens=True))
+new = output[0, inputs.input_ids.shape[1] :]
+print(tokenizer.decode(new, skip_special_tokens=True))
 ```
 
 ```bash
