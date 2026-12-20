@@ -10,6 +10,13 @@ Every TrainConfig field is a flag, for example:
 
   python scripts/train_autocomplete.py --scale 2M --max-steps 2000 --batch-size 8
 
+A code model is trained the same way, on the token files of pretokenize_code.py
+and without QK-norm, so that it can be exported to llama.cpp:
+
+  python scripts/train_autocomplete.py --scale 20M --no-qk-norm --block-size 1024 \
+      --tokenizer models/tokenizer_code --data-dir data/tokenized_code \
+      --output-dir code_model
+
 Run under torchrun to train on several GPUs:
 
   torchrun --nproc_per_node 4 scripts/train_autocomplete.py --scale 200M
@@ -151,6 +158,19 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Recompute block activations in backward: far less memory, slower steps",
     )
+    parser.add_argument(
+        "--block-size",
+        type=int,
+        default=None,
+        help="Context length in tokens (default: the model preset's)",
+    )
+    parser.add_argument(
+        "--qk-norm",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Normalise queries and keys. Without it the model is a Llama and "
+        "export_llama.py can write it for llama.cpp",
+    )
     for field in dataclasses.fields(TrainConfig):
         flag = "--" + field.name.replace("_", "-")
         default = getattr(DEFAULTS, field.name)
@@ -168,6 +188,8 @@ def build_model_config(
     vocab_size: int,
     gradient_checkpointing: bool,
     device: str | None = None,
+    block_size: int | None = None,
+    qk_norm: bool = True,
 ) -> Config:
     """Model configuration for this run."""
     if scale is not None:
@@ -177,6 +199,9 @@ def build_model_config(
     # The tokenizer decides the vocabulary, whatever the preset assumed.
     config.vocab_size = vocab_size
     config.gradient_checkpointing = gradient_checkpointing
+    config.qk_norm = qk_norm
+    if block_size is not None:
+        config.block_size = block_size
     return config
 
 
@@ -209,7 +234,12 @@ def main() -> None:
 
     tokenizer = HFTokenizer(str(args.tokenizer))
     config = build_model_config(
-        args.scale, tokenizer.vocab_size, args.gradient_checkpointing, args.device
+        args.scale,
+        tokenizer.vocab_size,
+        args.gradient_checkpointing,
+        args.device,
+        args.block_size,
+        args.qk_norm,
     )
     logger.info(f"Vocabulary size: {config.vocab_size}, device: {config.device}")
 
@@ -224,7 +254,8 @@ def main() -> None:
     prompts = sample_prompts(val_data, tokenizer)
 
     def sample_after_eval(model: GPTLanguageModel, step: int, metrics: dict) -> None:
-        if (step // cfg.eval_interval) % SAMPLE_EVERY_EVALS == 0:
+        # Code samples do not start with <bos>, so there is nothing to complete.
+        if prompts and (step // cfg.eval_interval) % SAMPLE_EVERY_EVALS == 0:
             logger.info("Sample completions:")
             generate_samples(model, tokenizer, prompts)
 

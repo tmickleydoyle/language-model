@@ -54,7 +54,7 @@ class TestPositionalInformation:
 
         assert (original - permuted).abs().max() > 1e-2
 
-    @pytest.mark.parametrize("overrides", [{}, MOE])
+    @pytest.mark.parametrize("overrides", [{}, MOE, {"qk_norm": False}])
     def test_future_tokens_do_not_leak(self, overrides):
         """Changing the last token must leave every earlier logit untouched."""
         model = GPTLanguageModel(make_config(**overrides)).eval()
@@ -117,7 +117,9 @@ class TestInitialization:
 
 
 class TestKeyValueCache:
-    @pytest.mark.parametrize("overrides", [{}, {"n_kv_head": 4}, MOE])
+    @pytest.mark.parametrize(
+        "overrides", [{}, {"n_kv_head": 4}, MOE, {"qk_norm": False}]
+    )
     def test_incremental_decoding_matches_full_forward(self, overrides):
         model = GPTLanguageModel(make_config(**overrides)).eval()
         randomize(model)
@@ -263,6 +265,31 @@ class TestTrainingMemoryAndPrecision:
         assert results[0][0] == pytest.approx(results[1][0], rel=1e-5)
         assert torch.allclose(results[0][1], results[1][1], atol=1e-6)
 
+    @pytest.mark.parametrize("label_smoothing", [0.0, 0.1])
+    def test_ignored_targets_carry_no_loss_chunked_or_not(
+        self, monkeypatch, label_smoothing
+    ):
+        """The mean is over the targets that count, not over every position."""
+        monkeypatch.setattr(gpt, "LOSS_CHUNK_ELEMENTS", 5 * 200)
+        model = GPTLanguageModel(make_config()).train()
+        tokens = torch.randint(0, 200, (2, 16))
+        targets = torch.randint(0, 200, (2, 16))
+        targets[:, :10] = gpt.IGNORE_INDEX
+        results = []
+        for return_logits in (True, False):
+            model.zero_grad()
+            _, loss = model(
+                tokens,
+                targets,
+                label_smoothing=label_smoothing,
+                return_logits=return_logits,
+            )
+            loss.backward()
+            results.append((loss.item(), model.token_embedding.weight.grad.clone()))
+
+        assert results[0][0] == pytest.approx(results[1][0], rel=1e-5)
+        assert torch.allclose(results[0][1], results[1][1], atol=1e-6)
+
     def test_chunked_loss_without_gradients(self, monkeypatch):
         monkeypatch.setattr(gpt, "LOSS_CHUNK_ELEMENTS", 5 * 200)
         model = GPTLanguageModel(make_config()).eval()
@@ -341,6 +368,108 @@ class TestMixtureOfExperts:
         )
 
 
+class TestLlamaCompatibility:
+    def test_without_qk_norm_only_llama_parameters_remain(self):
+        """QK-norm is the one thing a Llama does not have."""
+        with_norm = GPTLanguageModel(make_config())
+        without = GPTLanguageModel(make_config(qk_norm=False))
+
+        extra = set(with_norm.state_dict()) - set(without.state_dict())
+        assert extra == {
+            f"blocks.{layer}.attention.{name}_norm.weight"
+            for layer in range(3)
+            for name in "qk"
+        }
+
+    def test_qk_norm_changes_the_function(self):
+        tokens = torch.randint(0, 200, (1, 12))
+        logits = []
+        for qk_norm in (True, False):
+            torch.manual_seed(0)
+            model = GPTLanguageModel(make_config(qk_norm=qk_norm)).eval()
+            randomize(model)
+            with torch.no_grad():
+                logits.append(model(tokens)[0])
+
+        assert not torch.allclose(logits[0], logits[1], atol=1e-3)
+
+
+class TestAttentionScoreClipping:
+    """Without QK-norm nothing bounds the attention scores; training clips them."""
+
+    def model(self, **overrides) -> GPTLanguageModel:
+        model = GPTLanguageModel(make_config(qk_norm=False, **overrides)).train()
+        randomize(model)
+        model.record_attention_scores()
+        return model
+
+    def scores(self, model: GPTLanguageModel, tokens: torch.Tensor) -> torch.Tensor:
+        """Every block's largest score per head, measured by one training pass."""
+        model(tokens)
+        return torch.stack([b.attention.largest_score.clone() for b in model.blocks])
+
+    def test_the_largest_score_of_each_head_is_recorded(self):
+        model = self.model(n_kv_head=4)
+        tokens = torch.randint(0, 200, (2, 24))
+        attention = model.blocks[0].attention
+
+        recorded = self.scores(model, tokens)[0]
+
+        x = model.blocks[0].attention_norm(model.token_embedding(tokens[:1]))
+        q = attention.q_proj(x).view(1, 24, 4, 16).transpose(1, 2)
+        k = attention.k_proj(x).view(1, 24, 4, 16).transpose(1, 2)
+        expected = attention.rope(q) @ attention.rope(k).transpose(-1, -2) / 4.0
+        expected = expected.masked_fill(~torch.ones(24, 24, dtype=torch.bool).tril(), 0)
+        assert torch.allclose(recorded, expected.abs().amax(dim=(0, 2, 3)), rtol=1e-4)
+        assert model.largest_attention_score() == pytest.approx(
+            max(float(b.attention.largest_score.max()) for b in model.blocks)
+        )
+
+    def test_a_head_over_the_limit_is_brought_back_to_it(self):
+        model = self.model(n_kv_head=4)
+        tokens = torch.randint(0, 200, (2, 24))
+        before = self.scores(model, tokens)[0]
+        limit = float(before.median())
+
+        model.clip_attention_scores(limit)
+
+        after = self.scores(model, tokens)[0]
+        assert (before > limit).any() and (before < limit).any()
+        assert torch.allclose(after, before.clamp(max=limit), rtol=1e-4)
+
+    def test_heads_that_share_keys_all_end_up_under_the_limit(self):
+        model = self.model(n_kv_head=2)
+        tokens = torch.randint(0, 200, (2, 24))
+        before = self.scores(model, tokens)[0]
+        limit = 0.5 * float(before.min())
+
+        model.clip_attention_scores(limit)
+
+        after = self.scores(model, tokens)[0]
+        assert float(after.max()) == pytest.approx(limit, rel=1e-4)
+        assert (after <= limit * (1 + 1e-4)).all()
+
+    def test_scores_under_the_limit_leave_the_weights_alone(self):
+        model = self.model()
+        self.scores(model, torch.randint(0, 200, (2, 24)))
+        weights = model.blocks[0].attention.q_proj.weight.clone()
+
+        model.clip_attention_scores(1e9)
+
+        assert torch.equal(model.blocks[0].attention.q_proj.weight, weights)
+
+    def test_nothing_is_recorded_unasked_or_outside_training(self):
+        tokens = torch.randint(0, 200, (2, 24))
+        unasked = GPTLanguageModel(make_config(qk_norm=False)).train()
+        evaluating = self.model().eval()
+
+        unasked(tokens)
+        evaluating(tokens)
+
+        assert unasked.largest_attention_score() == 0.0
+        assert evaluating.largest_attention_score() == 0.0
+
+
 class TestCheckpointVersioning:
     def test_round_trip(self):
         config = make_config()
@@ -413,8 +542,9 @@ class TestScaleLadder:
             Config.autocomplete_preset(device="cpu"),
             make_config(),
             make_config(**MOE),
+            make_config(qk_norm=False),
         ],
-        ids=["2M", "autocomplete", "tiny", "tiny-moe"],
+        ids=["2M", "autocomplete", "tiny", "tiny-moe", "tiny-llama"],
     )
     def test_parameter_count_matches_real_model(self, config):
         model = GPTLanguageModel(config)
@@ -429,6 +559,7 @@ class TestScaleLadder:
             "20M": 2e7,
             "200M": 2e8,
             "2B": 2e9,
+            "7B": 7e9,
             "20B": 2e10,
             "200B": 2e11,
             "2T": 2e12,

@@ -20,7 +20,7 @@ python scripts/serve_autocomplete.py --checkpoint release/autocomplete-general-2
 ```
 
 **Contents:** [Train a model](#train-a-model-on-hugging-face-data) ·
-[How it works](#how-it-works) · [Measured](#measured) ·
+[A code model](#a-code-model) · [How it works](#how-it-works) · [Measured](#measured) ·
 [Evaluation and export](#evaluation-and-export) · [Limits](#limits) ·
 [Layout](#layout) · [Development](#development)
 
@@ -142,6 +142,10 @@ on a CPU, and the GPU paths have not been run with this version (see
 | `--precision auto\|fp32\|bf16\|fp16` | Mixed precision; `auto` picks 16-bit on CUDA (bf16 where supported) and fp32 elsewhere |
 | `--no-chunked-loss` | Hold the logits of the whole batch: a few percent faster, more memory |
 | `--gradient-checkpointing` | Recompute block activations in backward: far less memory, slower steps |
+| `--block-size N` | Context length in tokens, instead of the model's own |
+| `--no-qk-norm` | Leave out QK-norm: the model is then a Llama and can be exported to llama.cpp |
+| `--max-memory-fraction F` | On a CPU or Apple GPU, refuse a run estimated to need more than this share of the machine's memory (0.6; 0 turns the check off) |
+| `--max-attention-score S` | Without QK-norm, scale a head's queries and keys back when its largest attention score passes this (100; 0 turns it off) |
 | `--compile` | `torch.compile` the model |
 | `--init-from PATH` | Start a new run from another checkpoint's weights |
 | `--data-dir`, `--output-dir`, `--tokenizer` | Where to read tokens and write checkpoints |
@@ -195,6 +199,71 @@ python scripts/train_autocomplete.py --scale 2M --device cpu \
 python scripts/serve_autocomplete.py --checkpoint autocomplete_model_general/best_model.pth \
     --tokenizer models/tokenizer_small
 ```
+
+## A code model
+
+The same model can be trained as a coding assistant: it completes code, fills
+in at a cursor, and reads a whole file to say what has to change in it. Trained
+with `--no-qk-norm` it is a Llama, weight for weight, so it does not have to
+stay in this repository: `scripts/export_llama.py` writes it as a Hugging Face
+model and as a GGUF file, and llama.cpp runs that quantised on a laptop and
+serves it to an editor.
+
+Six commands train a small one on 5,868 TypeScript commits and export it:
+
+```bash
+pip install -e ".[data,llama]"
+
+# 1. Files and the commits that changed them
+python scripts/download_code_data.py
+
+# 2. A vocabulary with the code model's special tokens
+python scripts/train_autocomplete_tokenizer.py --data-dir data/code \
+    --output-dir models/tokenizer_code --vocab-size 4000 --code-tokens
+
+# 3. Encode them as files, fill-in-the-middle samples and edits
+python scripts/pretokenize_code.py
+
+# 4. Train a 1.3M-parameter Llama
+python scripts/train_autocomplete.py --scale 2M --no-qk-norm --block-size 1024 \
+    --tokenizer models/tokenizer_code --data-dir data/tokenized_code \
+    --output-dir code_model --device cpu --max-steps 3000 --batch-size 8 \
+    --grad-accum-steps 1 --muon-lr 2e-3 --adamw-lr 1e-3 --warmup-ratio 0.03 \
+    --label-smoothing 0 --eval-interval 250 --eval-batches 20
+
+# 5. Score it on held-out commits, and try it on a file of your own
+python scripts/eval_code.py
+python scripts/complete_code.py infill src/app.ts --line 12 --min-confidence 0
+
+# 6. Write it for transformers and llama.cpp
+python scripts/export_llama.py --gguf
+```
+
+Step 4 takes about 20 minutes on an Apple-silicon laptop CPU and ends at a
+validation loss of 2.34. Step 5 prints what that buys:
+
+```
+kind      cases   tokens    loss  calibration   exact   shown   right
+files       200    63527   2.793        0.025       -       -       -
+infill      200     1356   4.069        0.045    5.5%    0.0%    0.0%
+edit        184    35656   1.550        0.044    0.0%   94.0%   80.9%
+```
+
+"loss" is on the part the model has to write: every token of a file, the
+missing piece at a cursor, the answer to an edit request. "exact" is how often
+what it writes by itself is right. A completion is only worth showing where
+the model is sure, so each one is also cut before the first token the model
+gives less than 50%: "shown" is how often anything is left, "right" how often
+what is left is correct. A model this small has learned the formats, not how
+to program. It gets the rest of a line right one time in twenty and is sure
+of none of them, which is why the command above passes `--min-confidence 0`.
+It starts nearly every edit with something it is sure of, four times in five
+rightly, and no edit comes out right.
+
+[docs/code-model.md](docs/code-model.md) has the rest: the three kinds of
+sample, the commands for a GPU, using the result from transformers and
+llama.cpp, and what a day of small experiments says about preparing the data,
+the model and the training before any of it is done at size.
 
 ## How it works
 
@@ -286,6 +355,9 @@ should be taken from them?
 4. **QK-norm.** Queries and keys are each passed through an RMSNorm before they
    are compared. The attention score is a dot product, and without this its
    size would follow the size of the weights, which drifts during training.
+   It is the one step a Llama does not have. `--no-qk-norm` leaves it out, and
+   the weights then run in llama.cpp, Ollama and MLX as they are (see
+   [A code model](#a-code-model)).
 5. **Rotary positions (RoPE).** This is where order enters. The features of a
    query or key are taken in pairs (feature `i` with feature `i + head_dim/2`),
    and each pair is rotated by an angle that grows with the token's position:
@@ -379,6 +451,7 @@ numbers for one rung:
 | 20M  | 384   | 9      | 6 / 2        | 512     | dense        | 20.3M |
 | 200M | 1024  | 16     | 16 / 4       | 2048    | dense        | 210M  |
 | 2B   | 2304  | 32     | 36 / 9       | 4096    | dense        | 1.93B |
+| 7B   | 4096  | 38     | 32 / 8       | 8192    | dense        | 6.97B |
 | 20B  | 5120  | 70     | 40 / 10      | 8192    | dense        | 20.0B |
 | 200B | 6144  | 64     | 48 / 12      | 16384   | 32 experts, 2 active  | 200B (18.9B active) |
 | 2T   | 8192  | 96     | 64 / 16      | 32768   | 128 experts, 8 active | 1.99T (141B active) |
@@ -389,7 +462,7 @@ The count follows directly from the shapes
 ```
 embedding   = vocab_size × n_embd                               (also the output projection)
 attention   = 2 × n_embd² + 2 × n_embd × n_kv_head × head_dim   (q, o and k, v)
-              + 2 × head_dim                                    (the two QK-norm gains)
+              + 2 × head_dim                                    (the two QK-norm gains, if any)
 feedforward = 3 × n_embd × ffn_dim                              (× num_experts, plus a router, with experts)
 norms       = 2 × n_embd per block, n_embd at the end
 total       = embedding + n_layer × (attention + feedforward + norms) + n_embd
@@ -440,6 +513,12 @@ assignment, and constructing a `Config` has no side effects.
      direction instead of being dominated by a few. It is multiplied by the
      learning rate and `sqrt(max(rows, columns))`. Matrices of the same shape
      are orthogonalised together in one batched call.
+     Its step has the same size whatever the gradient. In a model without
+     QK-norm that makes the attention scores grow step after step, and past
+     some size training breaks down
+     ([measured](docs/code-model.md#training)). So after every update the
+     trainer scales back the queries and keys of any head whose largest score
+     is over 100, and logs the largest score.
    - **AdamW** for the embedding table and the norm gains, which are not
      matrices acting on the stream in the same way: betas 0.9 and 0.95, weight
      decay 0.01.
@@ -467,7 +546,12 @@ and is loaded as such, so a checkpoint file cannot run code.
 **Memory.** `--gradient-checkpointing` stores no activations inside the blocks
 and recomputes them during back-propagation: far less memory, slower steps.
 Together with the chunked loss it took a 16 × 512 batch from 4.84 GiB to
-1.43 GiB.
+1.43 GiB. On a CPU or an Apple GPU a run that is out of memory does not stop:
+it swaps, and the machine with it. So before it builds the model the trainer
+estimates what a step will hold (the weights, their gradients and optimizer
+state, about 115 bytes of activations per token, block and unit of width, and
+the logits) and refuses a run that needs more than 60% of the machine's
+memory.
 
 **Several GPUs.** Under `torchrun` each process draws its own windows and
 gradients are averaged with `DistributedDataParallel`; the first process
@@ -571,6 +655,9 @@ For a model that is not in the default place, all three take `--tokenizer`,
 the first two `--model-dir` (and the first `--data-dir`), and the export
 `--checkpoint`.
 
+A code model has its own two: `scripts/eval_code.py` and
+`scripts/export_llama.py` (see [A code model](#a-code-model)).
+
 ## Limits
 
 - Rungs up to 200M have been built and trained for a few steps on a CPU. The
@@ -583,6 +670,10 @@ the first two `--model-dir` (and the first `--data-dir`), and the export
 - Checkpoints carry an architecture version. Anything saved before version 2,
   which fixed the rotary embeddings and the initialisation, is refused on load.
 - The autocomplete server is a local test tool: no authentication, one user.
+- The code model has been trained at 1.3M to 6.3M parameters, on a laptop CPU.
+  The GPU commands in [docs/code-model.md](docs/code-model.md) have not been
+  run, and the 7B rung cannot be trained with this code: its weights,
+  gradients and optimizer state are 98 GB before any activations.
 
 ## Layout
 
@@ -591,7 +682,7 @@ language_model/         the package
   config.py             Config, the scale ladder, parameter counts
   model/                the transformer
   training/             the trainer and the Muon optimizer
-  data/                 memory-mapped token files
+  data/                 memory-mapped token files, the samples of a code model
   tokenizer_hf.py       the tokenizer wrapper
 scripts/                data, tokenizer, training, evaluation, serving, export
 ui/autocomplete.html    the browser UI
@@ -605,7 +696,7 @@ and ignored by git.
 ## Development
 
 ```bash
-pip install -e ".[dev,onnx]"
+pip install -e ".[dev,onnx,llama]"
 ruff check . && ruff format --check .
 mypy
 pytest

@@ -1,27 +1,8 @@
 """Tests for the tokenizer wrapper."""
 
 import pytest
-from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
 
-from language_model.tokenizer_hf import HFTokenizer
-
-TEXTS = ["the cat sat on the mat", "the dog sat on the log", "a cat and a dog"] * 20
-
-
-@pytest.fixture
-def tokenizer_dir(tmp_path):
-    """A small BPE tokenizer, built the way train_autocomplete_tokenizer.py does."""
-    tokenizer = Tokenizer(models.BPE())
-    tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
-    tokenizer.decoder = decoders.ByteLevel()
-    trainer = trainers.BpeTrainer(
-        vocab_size=300,
-        special_tokens=["<pad>", "<unk>", "<bos>", "<eos>"],
-        initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
-    )
-    tokenizer.train_from_iterator(TEXTS, trainer)
-    tokenizer.save(str(tmp_path / "tokenizer.json"))
-    return tmp_path
+from language_model.tokenizer_hf import CODE_SPECIAL_TOKENS, HFTokenizer
 
 
 def test_loads_from_a_directory_or_a_file(tokenizer_dir):
@@ -82,6 +63,32 @@ def test_fingerprint_identifies_the_tokenizer_file(tokenizer_dir, tmp_path):
     tokenizer.check_fingerprint(None, "a model saved before fingerprints")
     with pytest.raises(ValueError, match="different tokenizer"):
         tokenizer.check_fingerprint(other.fingerprint, "a model")
+
+
+def test_code_tokens_follow_the_four_every_tokenizer_has(tokenizer_dir, code_tokenizer):
+    plain = HFTokenizer(tokenizer_dir)
+
+    assert not plain.has_code_tokens
+    assert code_tokenizer.has_code_tokens
+    assert code_tokenizer.EOS_TOKEN_ID == 3
+    assert [code_tokenizer.special_id(token) for token in CODE_SPECIAL_TOKENS] == list(
+        range(4, 4 + len(CODE_SPECIAL_TOKENS))
+    )
+    with pytest.raises(ValueError, match="--code-tokens"):
+        plain.special_id("<|fim_prefix|>")
+
+
+def test_special_token_names_in_source_text_stay_text(code_tokenizer):
+    """A file may contain the string '<eos>'; it must not end the sequence."""
+    source = "if (token === '<eos>' || token === '<|fim_middle|>') return"
+    special = set(range(4 + len(CODE_SPECIAL_TOKENS)))
+
+    parsed = code_tokenizer.encode(source)
+    literal = code_tokenizer.encode_literal(source)
+
+    assert code_tokenizer.EOS_TOKEN_ID in parsed
+    assert not special & set(literal)
+    assert code_tokenizer.decode(literal) == source
 
 
 def test_missing_tokenizer_is_reported(tmp_path):

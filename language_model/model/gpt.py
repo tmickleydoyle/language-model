@@ -3,7 +3,8 @@
 One block design is used at every scale; only the numbers in the config change:
 
 - pre-norm residual blocks with RMSNorm
-- grouped-query attention with QK-norm and rotary position embeddings (RoPE)
+- grouped-query attention with rotary position embeddings (RoPE) and, unless
+  ``config.qk_norm`` is off, QK-norm. Without QK-norm the model is a Llama.
 - SwiGLU feed-forward, or a mixture of SwiGLU experts when ``config.use_moe``
 - tied input/output embeddings
 - key/value caching for generation, optional gradient checkpointing for training
@@ -36,6 +37,12 @@ KVCache = List[Dict[str, torch.Tensor]]
 # Full logits are batch * seq * vocab floats, which outgrows every other
 # activation as the vocabulary and context grow.
 LOSS_CHUNK_ELEMENTS = 2**25
+
+# Target id of a position that carries no loss (the default of F.cross_entropy).
+IGNORE_INDEX = -100
+
+# Positions of one sequence on which the largest attention score is measured
+SCORE_SAMPLE = 1024
 
 
 class VersionedModule(nn.Module):
@@ -133,7 +140,7 @@ class RotaryPositionalEmbedding(nn.Module):
 
 
 class GroupedQueryAttention(nn.Module):
-    """Causal grouped-query attention with QK-norm and RoPE.
+    """Causal grouped-query attention with RoPE and optional QK-norm.
 
     Uses ``n_kv_head`` key/value heads shared across ``n_head`` query heads, which
     shrinks the key/value projections and the generation cache by
@@ -143,6 +150,8 @@ class GroupedQueryAttention(nn.Module):
         config: Model configuration
         rope: Position table to share with other layers (created if omitted)
     """
+
+    largest_score: torch.Tensor
 
     def __init__(
         self, config: Any, rope: Optional[RotaryPositionalEmbedding] = None
@@ -163,8 +172,17 @@ class GroupedQueryAttention(nn.Module):
         self.o_proj = nn.Linear(config.n_embd, config.n_embd, bias=False)
         self.o_proj._is_residual_projection = True  # type: ignore[assignment]
 
-        self.q_norm = RMSNorm(self.head_dim)
-        self.k_norm = RMSNorm(self.head_dim)
+        self.qk_norm = config.qk_norm
+        if self.qk_norm:
+            self.q_norm = RMSNorm(self.head_dim)
+            self.k_norm = RMSNorm(self.head_dim)
+
+        # The largest attention score of each query head in the last training
+        # batch, kept when record_scores is on (see clip_scores).
+        self.record_scores = False
+        self.register_buffer(
+            "largest_score", torch.zeros(self.n_head), persistent=False
+        )
 
         self.rope = (
             rope
@@ -196,8 +214,12 @@ class GroupedQueryAttention(nn.Module):
         q, k, v = q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
 
         past_len = cache["k"].shape[2] if cache else 0
-        q = self.rope(self.q_norm(q), offset=past_len)
-        k = self.rope(self.k_norm(k), offset=past_len)
+        if self.qk_norm:
+            q, k = self.q_norm(q), self.k_norm(k)
+        q = self.rope(q, offset=past_len)
+        k = self.rope(k, offset=past_len)
+        if self.record_scores and self.training:
+            self._record_largest_scores(q, k)
 
         if cache is not None:
             if past_len:
@@ -229,6 +251,36 @@ class GroupedQueryAttention(nn.Module):
 
         out = out.transpose(1, 2).reshape(batch_size, seq_len, self.n_embd)
         return self.o_proj(out)
+
+    @torch.no_grad()
+    def _record_largest_scores(self, q: torch.Tensor, k: torch.Tensor) -> None:
+        """Measure each query head's largest score on the batch's first sequence."""
+        length = min(q.shape[2], SCORE_SAMPLE)
+        queries = q[:1, :, :length].float()
+        keys = self._expand_kv(k[:1, :, :length]).float()
+        scores = queries @ keys.transpose(-1, -2) / math.sqrt(self.head_dim)
+        allowed = torch.ones(length, length, dtype=torch.bool, device=q.device).tril()
+        self.largest_score.copy_(
+            scores.masked_fill(~allowed, 0.0).abs().amax(dim=(0, 2, 3))
+        )
+
+    @torch.no_grad()
+    def clip_scores(self, max_score: float) -> None:
+        """Scale down the queries and keys of heads whose scores exceed ``max_score``.
+
+        A head whose largest recorded score is ``s > max_score`` has its query
+        and key projections each multiplied by ``sqrt(max_score / s)``, which
+        brings that score back to ``max_score`` and changes nothing else about
+        what the head attends to. Key/value heads are shared, so one takes the
+        factor of the query head in its group that needs the most.
+        """
+        shrink = (max_score / self.largest_score.clamp_min(1e-12)).clamp(max=1.0)
+        if not bool((shrink < 1.0).any()):
+            return
+        per_query = shrink.sqrt().repeat_interleave(self.head_dim)
+        self.q_proj.weight.mul_(per_query[:, None])
+        per_key = shrink.view(self.n_kv_head, self.n_rep).amin(dim=1).sqrt()
+        self.k_proj.weight.mul_(per_key.repeat_interleave(self.head_dim)[:, None])
 
 
 class SwiGLU(nn.Module):
@@ -405,6 +457,30 @@ class GPTLanguageModel(VersionedModule):
         """Count trainable parameters."""
         return sum(p.numel() for p in self.parameters() if p.requires_grad)
 
+    def attention_layers(self) -> List[GroupedQueryAttention]:
+        """The attention layer of every block."""
+        return [m for m in self.modules() if isinstance(m, GroupedQueryAttention)]
+
+    def record_attention_scores(self) -> None:
+        """From now on, keep each head's largest attention score while training."""
+        for layer in self.attention_layers():
+            layer.record_scores = True
+
+    def largest_attention_score(self) -> float:
+        """The largest attention score recorded in the last training batch."""
+        layers = self.attention_layers()
+        return max(float(layer.largest_score.max()) for layer in layers)
+
+    def clip_attention_scores(self, max_score: float) -> None:
+        """Bring every head's attention scores back under ``max_score``.
+
+        Without QK-norm nothing bounds the scores, and an optimizer that takes
+        steps of a fixed size, as Muon does, grows them until attention
+        saturates and training breaks down.
+        """
+        for layer in self.attention_layers():
+            layer.clip_scores(max_score)
+
     def forward(
         self,
         idx: torch.Tensor,
@@ -417,7 +493,8 @@ class GPTLanguageModel(VersionedModule):
 
         Args:
             idx: Token ids of shape (batch, seq)
-            targets: Next-token ids of shape (batch, seq); enables the loss
+            targets: Next-token ids of shape (batch, seq); enables the loss.
+                Positions whose target is ``IGNORE_INDEX`` carry no loss.
             kv_cache: One dict per layer, as built by ``generate``. When given,
                 ``idx`` holds only the tokens that are not in the cache yet.
             label_smoothing: Label smoothing applied to the cross-entropy loss
@@ -488,7 +565,7 @@ class GPTLanguageModel(VersionedModule):
                 total = total + self._chunk_loss_sum(
                     hidden[chunk], targets[chunk], label_smoothing
                 )
-        return total / targets.numel()
+        return total / (targets != IGNORE_INDEX).sum()
 
     def _hidden_states(
         self, idx: torch.Tensor, kv_cache: Optional[KVCache] = None

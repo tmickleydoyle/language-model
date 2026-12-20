@@ -27,7 +27,7 @@ from torch.nn.parallel import DistributedDataParallel
 
 from ..config import Config
 from ..data.token_dataset import TokenDataset
-from ..model.gpt import ARCH_VERSION, GPTLanguageModel
+from ..model.gpt import ARCH_VERSION, LOSS_CHUNK_ELEMENTS, GPTLanguageModel
 from .muon import create_muon_optimizer
 
 logger = logging.getLogger(__name__)
@@ -37,14 +37,26 @@ ARCHITECTURE_FIELDS = (
     "n_embd",
     "n_head",
     "n_kv_head",
+    "qk_norm",
     "n_layer",
     "ffn_dim",
     "vocab_size",
     "use_moe",
     "num_experts",
 )
+# What a field that was added later held in every checkpoint written before it.
+ARCHITECTURE_DEFAULTS = {"qk_norm": True}
 
 EvalCallback = Callable[[GPTLanguageModel, int, Dict[str, float]], None]
+
+# What a training step holds in memory, fitted to measurements on a CPU in
+# float32. Every token of the batch keeps about this many bytes of activations
+# per unit of model width in every block, until the backward pass has used them.
+ACTIVATION_BYTES_PER_WIDTH = 115
+# Weights, their gradients and the optimizer's state, in units of the weights
+PARAMETER_COPIES = 3.5
+# Logits, their float32 copy and their gradient
+LOGIT_COPIES = 3
 
 
 @dataclass
@@ -84,6 +96,12 @@ class TrainConfig:
     # Compute the loss a chunk of positions at a time instead of holding the
     # logits of the whole batch: less memory for a few percent more compute.
     chunked_loss: bool = True
+    # Share of the machine's memory a run may need on a CPU or Apple GPU, where
+    # running out means swapping until the machine stops responding. 0: no check.
+    max_memory_fraction: float = 0.6
+    # Largest attention score a model without QK-norm may reach. Past it the
+    # queries and keys of the head are scaled back after the update. 0: no limit.
+    max_attention_score: float = 100.0
     seed: int = 42
 
 
@@ -119,9 +137,51 @@ def autocast(device_type: str, dtype: Optional[torch.dtype]) -> Any:
     return torch.autocast(device_type, dtype=dtype)
 
 
+def estimate_memory(model_config: Config, cfg: TrainConfig) -> int:
+    """Rough peak memory of one training step in float32, in bytes."""
+    tokens = cfg.batch_size * model_config.block_size
+    width = model_config.n_embd
+    blocks = 1 if model_config.gradient_checkpointing else model_config.n_layer
+    activations = tokens * width * ACTIVATION_BYTES_PER_WIDTH * blocks
+    # What every block passes on to the next is kept either way
+    activations += tokens * width * 4 * model_config.n_layer
+    logits = tokens * model_config.vocab_size
+    if cfg.chunked_loss:
+        logits = min(logits, LOSS_CHUNK_ELEMENTS)
+    parameters = model_config.parameter_count()["total"] * 4 * PARAMETER_COPIES
+    return int(parameters + activations + logits * 4 * LOGIT_COPIES)
+
+
+def physical_memory() -> int:
+    """Bytes of memory in this machine."""
+    return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+
+
+def check_memory(model_config: Config, cfg: TrainConfig, device: torch.device) -> None:
+    """Refuse a run that needs more memory than the machine can spare.
+
+    A CUDA device fails cleanly when it runs out. A CPU or an Apple GPU keeps
+    going on swap, and the whole machine with it, so the run is stopped here.
+    """
+    if cfg.max_memory_fraction <= 0 or device.type == "cuda":
+        return
+    needed, installed = estimate_memory(model_config, cfg), physical_memory()
+    if needed > cfg.max_memory_fraction * installed:
+        raise ValueError(
+            f"This run needs about {needed / 2**30:.1f} GiB and the machine has "
+            f"{installed / 2**30:.0f} GiB. Use a smaller batch_size (with more "
+            "grad_accum_steps for the same update), gradient checkpointing, a "
+            "shorter context or a smaller model. max_memory_fraction=0 turns "
+            "this check off."
+        )
+
+
 def architecture_of(config: Dict[str, Any]) -> Dict[str, Any]:
     """The weight-shaping fields of a config dict (missing fields map to None)."""
-    return {name: config.get(name) for name in ARCHITECTURE_FIELDS}
+    return {
+        name: config.get(name, ARCHITECTURE_DEFAULTS.get(name))
+        for name in ARCHITECTURE_FIELDS
+    }
 
 
 @torch.inference_mode()
@@ -280,6 +340,7 @@ def train(
     if device.type == "cuda":
         # Let float32 matmuls use TF32; the forward pass runs in bf16 anyway.
         torch.set_float32_matmul_precision("high")
+    check_memory(model_config, cfg, device)
     output_dir = Path(cfg.output_dir)
     if is_main:
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -293,6 +354,10 @@ def train(
         )
 
     model = GPTLanguageModel(model_config).to(device)
+    # QK-norm keeps the attention scores bounded by itself.
+    clip_scores = not model_config.qk_norm and cfg.max_attention_score > 0
+    if clip_scores:
+        model.record_attention_scores()
     optimizer = create_muon_optimizer(
         model,
         muon_lr=cfg.muon_lr,
@@ -424,6 +489,12 @@ def train(
         )
         scaler.step(optimizer)
         scaler.update()
+        if clip_scores:
+            if distributed:
+                # Every process has to scale its copy of the weights alike
+                for layer in model.attention_layers():
+                    dist.all_reduce(layer.largest_score, op=dist.ReduceOp.MAX)
+            model.clip_attention_scores(cfg.max_attention_score)
         optimizer.zero_grad(set_to_none=True)
         step += 1
 
@@ -434,6 +505,11 @@ def train(
                 f"loss {running_loss.item() / cfg.log_interval:.4f} | "
                 f"lr {optimizer.lr:.2e} | "
                 f"{(step - start_step) * tokens_per_step / elapsed:,.0f} tok/s"
+                + (
+                    f" | largest attention score {model.largest_attention_score():.0f}"
+                    if clip_scores
+                    else ""
+                )
             )
             running_loss.zero_()
 
