@@ -492,8 +492,8 @@ def train(
         if clip_scores:
             if distributed:
                 # Every process has to scale its copy of the weights alike
-                for block in model.blocks:
-                    dist.all_reduce(block.attention.largest_score, op=dist.ReduceOp.MAX)
+                for layer in model.attention_layers():
+                    dist.all_reduce(layer.largest_score, op=dist.ReduceOp.MAX)
             model.clip_attention_scores(cfg.max_attention_score)
         optimizer.zero_grad(set_to_none=True)
         step += 1

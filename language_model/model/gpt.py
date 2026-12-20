@@ -457,14 +457,19 @@ class GPTLanguageModel(VersionedModule):
         """Count trainable parameters."""
         return sum(p.numel() for p in self.parameters() if p.requires_grad)
 
+    def attention_layers(self) -> List[GroupedQueryAttention]:
+        """The attention layer of every block."""
+        return [m for m in self.modules() if isinstance(m, GroupedQueryAttention)]
+
     def record_attention_scores(self) -> None:
         """From now on, keep each head's largest attention score while training."""
-        for block in self.blocks:
-            block.attention.record_scores = True
+        for layer in self.attention_layers():
+            layer.record_scores = True
 
     def largest_attention_score(self) -> float:
         """The largest attention score recorded in the last training batch."""
-        return max(float(block.attention.largest_score.max()) for block in self.blocks)
+        layers = self.attention_layers()
+        return max(float(layer.largest_score.max()) for layer in layers)
 
     def clip_attention_scores(self, max_score: float) -> None:
         """Bring every head's attention scores back under ``max_score``.
@@ -473,8 +478,8 @@ class GPTLanguageModel(VersionedModule):
         steps of a fixed size, as Muon does, grows them until attention
         saturates and training breaks down.
         """
-        for block in self.blocks:
-            block.attention.clip_scores(max_score)
+        for layer in self.attention_layers():
+            layer.clip_scores(max_score)
 
     def forward(
         self,
