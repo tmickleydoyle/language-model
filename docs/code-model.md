@@ -130,9 +130,9 @@ The cursor is placed where an editor would ask. In 40% of the cuts the missing
 piece is the rest of a line. In another 40% it is the rest of a line and the
 lines nested under it, up to the line that closes them. The other 20% are any
 span of characters. A file longer than one sample is cut once in every stretch
-a sample has room for, so all of it is used. A quarter of the samples leave
-out the two header lines, because llama.cpp leaves them out when the context
-is short.
+a sample has room for, so all of it is used. Half of the samples leave out
+the two header lines, because llama.cpp leaves them out unless the context
+has room to spare.
 
 **Edits.** A file and a change to make to it, both taken from a commit: the
 file before the commit, the commit's subject line as the request, and the
@@ -164,7 +164,7 @@ to match". In 10% the file shown is the one after the commit, and the answer
 is "No changes needed."
 
 **Special tokens.** A tokenizer trained with `--code-tokens` has 28 more
-special tokens after the usual four: the six above, `<|fim_pad|>`,
+special tokens after the usual four: the seven above, `<|fim_pad|>`,
 `<tool_call>`, `</tool_call>`, `<tool_response>`, `</tool_response>` and 16
 reserved ones. Their names are the ones llama.cpp looks for. The tool-call
 tokens and the reserved ones are not used yet. They are there because a token
