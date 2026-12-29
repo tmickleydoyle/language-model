@@ -1,0 +1,32 @@
+# Fully merged decoder. Ollama 0.40.25 does not accept ADAPTER layers.
+FROM ./tmd1-2b-conversation-Q5_0.gguf
+
+TEMPLATE """{{- $numbers := false -}}
+{{- $stats := false -}}
+{{- $schema := false -}}
+{{- range .Tools -}}
+{{- if eq .Function.Name "calculate_statistics" }}{{ $numbers = true }}{{ end -}}
+{{- if eq .Function.Name "column_stats" }}{{ $stats = true }}{{ end -}}
+{{- if eq .Function.Name "describe_dataset" }}{{ $schema = true }}{{ end -}}
+{{- end -}}
+{{- range .Messages -}}
+{{- if eq .Role "user" }}<|im_start|>user
+{{ if $numbers }}Tools: calculate_statistics
+{{ else if $stats }}Tools: column_stats{{ if $schema }}, describe_dataset{{ end }}
+{{ else if $schema }}Tools: describe_dataset
+{{ end }}{{ .Content }}<|im_end|>
+{{ else if eq .Role "assistant" }}<|im_start|>assistant
+{{ range .ToolCalls }}{"name":"{{ .Function.Name }}","arguments":{{ .Function.Arguments | json }}}{{ end }}{{ .Content }}<|im_end|>
+{{ else if eq .Role "tool" }}<|im_start|>tool
+{{ .Content }}<|im_end|>
+{{ end -}}
+{{- end -}}
+<|im_start|>assistant
+"""
+
+PARAMETER num_ctx 1024
+PARAMETER num_predict 160
+PARAMETER temperature 0
+PARAMETER repeat_penalty 1
+PARAMETER stop "<|im_end|>"
+PARAMETER stop "<eos>"

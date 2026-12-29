@@ -6,8 +6,11 @@ Issues and pull requests are welcome.
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev,onnx]"
+pip install -e ".[dev,onnx,llama]"
 ```
+
+Without `llama` the tests that compare an exported model with transformers'
+own Llama and read its GGUF file back are skipped.
 
 ## Before opening a pull request
 
@@ -40,6 +43,12 @@ actions published by GitHub, pinned to a commit.
   fields exist, and every script path and flag shown in the docs is real.
 - A change to the model that alters what a checkpoint means needs a new
   `ARCH_VERSION`, so older checkpoints are refused instead of misread.
+- A model without QK-norm is a Llama, and has to stay one: it is what lets a
+  trained model leave this repository. `tests/test_code_scripts.py` loads an
+  export into transformers and compares the logits.
+- A code model's prompts are built in one place,
+  `language_model/data/code_samples.py`, for training, evaluation and use
+  alike, and match what llama.cpp builds. Change them there or not at all.
 - The pictures in `docs/` are part of the explanation. If the code they draw
   changes, they change with it.
 - Checkpoints hold tensors and plain values only, and every `torch.load` passes

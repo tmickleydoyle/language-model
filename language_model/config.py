@@ -23,6 +23,8 @@ SCALE_LADDER: Dict[str, Dict[str, Any]] = {
     ),
     "200M": dict(n_embd=1024, n_head=16, n_layer=16, vocab_size=32000, block_size=2048),
     "2B": dict(n_embd=2304, n_head=36, n_layer=32, vocab_size=64000, block_size=4096),
+    # The largest rung that fits a 16 GB laptop once it is quantised to 4 bits
+    "7B": dict(n_embd=4096, n_head=32, n_layer=38, vocab_size=64000, block_size=8192),
     "20B": dict(n_embd=5120, n_head=40, n_layer=70, vocab_size=128000, block_size=8192),
     "200B": dict(
         n_embd=6144,
@@ -64,6 +66,17 @@ class Config:
         dropout: Dropout rate
         n_kv_head: Key/value heads shared across the query heads
             (n_head // 4 if None)
+        qk_norm: Normalise queries and keys before they are compared. Without
+            it the model is exactly a Llama, so its weights run in llama.cpp,
+            Ollama and MLX (see scripts/export_llama.py)
+        qkv_bias: Give the query, key and value projections a bias. Models
+            trained here have none; a pretrained model may (see
+            scripts/import_hf_model.py)
+        rope_base: Base of the rotary frequencies. A longer context wants a
+            larger one; a pretrained model comes with its own
+        tie_embeddings: Use the embedding table as the output projection as
+            well. Models trained here do; a larger published model may have
+            a table for each
         ffn_dim: SwiGLU hidden size, per expert when use_moe
             (8/3 * n_embd rounded up to a multiple of 64 if None)
         use_moe: Replace each feed-forward layer with a mixture of experts
@@ -86,6 +99,10 @@ class Config:
     # None in the three fields below means "derive it"; __init__ always
     # replaces it, so they are typed as what they hold afterwards.
     n_kv_head: int = None  # type: ignore[assignment]
+    qk_norm: bool = True
+    qkv_bias: bool = False
+    rope_base: float = 10000.0
+    tie_embeddings: bool = True
     ffn_dim: int = None  # type: ignore[assignment]
 
     use_moe: bool = False
@@ -198,11 +215,16 @@ class Config:
             total: all parameters
             active: parameters a single token passes through (differs from
                 total only with a mixture of experts)
-            embedding: the tied token embedding
+            embedding: the token embedding table. The output projection is
+                the same table, or as large again when it is not tied to it
         """
         d, head_dim = self.n_embd, self.head_dim
         embedding = self.vocab_size * d
-        attention = 2 * d * d + 2 * d * self.n_kv_head * head_dim + 2 * head_dim
+        attention = 2 * d * d + 2 * d * self.n_kv_head * head_dim
+        if self.qk_norm:
+            attention += 2 * head_dim
+        if self.qkv_bias:
+            attention += d + 2 * self.n_kv_head * head_dim
         norms = 2 * d
         expert = 3 * d * self.ffn_dim
         if self.use_moe:
@@ -211,9 +233,10 @@ class Config:
             ffn_active = self.top_k_experts * expert + router
         else:
             ffn_total = ffn_active = expert
+        tables = embedding if self.tie_embeddings else 2 * embedding
         return {
-            "total": embedding + self.n_layer * (attention + norms + ffn_total) + d,
-            "active": embedding + self.n_layer * (attention + norms + ffn_active) + d,
+            "total": tables + self.n_layer * (attention + norms + ffn_total) + d,
+            "active": tables + self.n_layer * (attention + norms + ffn_active) + d,
             "embedding": embedding,
         }
 

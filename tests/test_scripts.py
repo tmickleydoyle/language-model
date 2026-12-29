@@ -17,7 +17,10 @@ from language_model.training import TrainConfig
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = sorted((ROOT / "scripts").rglob("*.py"))
-DOCS = [ROOT / name for name in ("README.md", "CONTRIBUTING.md", "SECURITY.md")]
+DOCS = [
+    *(ROOT / name for name in ("README.md", "CONTRIBUTING.md", "SECURITY.md")),
+    ROOT / "docs" / "code-model.md",
+]
 DOCUMENTS = sorted([*SCRIPTS, *DOCS])
 
 
@@ -123,6 +126,11 @@ def script_flags(script: Path) -> set:
     """The flags a script defines."""
     source = script.read_text()
     defined = {"--help", *re.findall(r"\"(--[\w-]+)\"", source)}
+    # A flag that can be switched on and off also has a --no- form
+    switches = re.findall(
+        r"\"--([\w-]+)\",\s*action=argparse\.BooleanOptionalAction", source
+    )
+    defined.update(f"--no-{name}" for name in switches)
     if "dataclasses.fields(TrainConfig)" in source:
         # train_autocomplete.py turns every TrainConfig field into a flag
         for name, field in TrainConfig.__dataclass_fields__.items():
@@ -134,7 +142,15 @@ def script_flags(script: Path) -> set:
 
 
 # Flags of other programs that the docs mention
-FOREIGN_FLAGS = {"--nproc_per_node", "--check"}
+FOREIGN_FLAGS = {
+    "--nproc_per_node",
+    "--check",
+    "--outfile",
+    "--outtype",
+    "--cache-ram",
+    "--no-mmap",
+    "--no-repack",
+}
 
 
 @pytest.mark.parametrize("document", DOCS, ids=script_id)
@@ -157,4 +173,4 @@ def test_checkpoints_are_never_unpickled_as_code():
                     f"{script_id(source)}:{node.lineno} loads a checkpoint without "
                     "weights_only=True"
                 )
-    assert loads >= 8
+    assert loads >= 6

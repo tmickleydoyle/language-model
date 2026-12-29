@@ -54,7 +54,7 @@ class TestPositionalInformation:
 
         assert (original - permuted).abs().max() > 1e-2
 
-    @pytest.mark.parametrize("overrides", [{}, MOE])
+    @pytest.mark.parametrize("overrides", [{}, MOE, {"qk_norm": False}])
     def test_future_tokens_do_not_leak(self, overrides):
         """Changing the last token must leave every earlier logit untouched."""
         model = GPTLanguageModel(make_config(**overrides)).eval()
@@ -117,7 +117,9 @@ class TestInitialization:
 
 
 class TestKeyValueCache:
-    @pytest.mark.parametrize("overrides", [{}, {"n_kv_head": 4}, MOE])
+    @pytest.mark.parametrize(
+        "overrides", [{}, {"n_kv_head": 4}, MOE, {"qk_norm": False}]
+    )
     def test_incremental_decoding_matches_full_forward(self, overrides):
         model = GPTLanguageModel(make_config(**overrides)).eval()
         randomize(model)
@@ -263,6 +265,31 @@ class TestTrainingMemoryAndPrecision:
         assert results[0][0] == pytest.approx(results[1][0], rel=1e-5)
         assert torch.allclose(results[0][1], results[1][1], atol=1e-6)
 
+    @pytest.mark.parametrize("label_smoothing", [0.0, 0.1])
+    def test_ignored_targets_carry_no_loss_chunked_or_not(
+        self, monkeypatch, label_smoothing
+    ):
+        """The mean is over the targets that count, not over every position."""
+        monkeypatch.setattr(gpt, "LOSS_CHUNK_ELEMENTS", 5 * 200)
+        model = GPTLanguageModel(make_config()).train()
+        tokens = torch.randint(0, 200, (2, 16))
+        targets = torch.randint(0, 200, (2, 16))
+        targets[:, :10] = gpt.IGNORE_INDEX
+        results = []
+        for return_logits in (True, False):
+            model.zero_grad()
+            _, loss = model(
+                tokens,
+                targets,
+                label_smoothing=label_smoothing,
+                return_logits=return_logits,
+            )
+            loss.backward()
+            results.append((loss.item(), model.token_embedding.weight.grad.clone()))
+
+        assert results[0][0] == pytest.approx(results[1][0], rel=1e-5)
+        assert torch.allclose(results[0][1], results[1][1], atol=1e-6)
+
     def test_chunked_loss_without_gradients(self, monkeypatch):
         monkeypatch.setattr(gpt, "LOSS_CHUNK_ELEMENTS", 5 * 200)
         model = GPTLanguageModel(make_config()).eval()
@@ -341,6 +368,280 @@ class TestMixtureOfExperts:
         )
 
 
+class TestLlamaCompatibility:
+    def test_without_qk_norm_only_llama_parameters_remain(self):
+        """QK-norm is the one thing a Llama does not have."""
+        with_norm = GPTLanguageModel(make_config())
+        without = GPTLanguageModel(make_config(qk_norm=False))
+
+        extra = set(with_norm.state_dict()) - set(without.state_dict())
+        assert extra == {
+            f"blocks.{layer}.attention.{name}_norm.weight"
+            for layer in range(3)
+            for name in "qk"
+        }
+
+    def test_qk_norm_changes_the_function(self):
+        tokens = torch.randint(0, 200, (1, 12))
+        logits = []
+        for qk_norm in (True, False):
+            torch.manual_seed(0)
+            model = GPTLanguageModel(make_config(qk_norm=qk_norm)).eval()
+            randomize(model)
+            with torch.no_grad():
+                logits.append(model(tokens)[0])
+
+        assert not torch.allclose(logits[0], logits[1], atol=1e-3)
+
+
+class TestPublishedShapes:
+    """What a published model may have that the models trained here do not."""
+
+    def test_query_key_and_value_biases_are_counted(self):
+        config = make_config(qk_norm=False, qkv_bias=True)
+        model = GPTLanguageModel(config)
+
+        biases = [name for name, _ in model.named_parameters() if name.endswith("bias")]
+        assert len(biases) == 3 * config.n_layer
+        assert all("attention" in name for name in biases)
+        counted = config.parameter_count()["total"]
+        assert sum(p.numel() for p in model.parameters()) == counted
+
+    def test_the_output_projection_can_be_a_table_of_its_own(self):
+        config = make_config(tie_embeddings=False)
+        model = GPTLanguageModel(config)
+        tokens = torch.randint(0, 200, (2, 16))
+
+        _, loss = model(tokens, tokens)
+        loss.backward()
+
+        assert model.lm_head.weight is not model.token_embedding.weight
+        counted = config.parameter_count()["total"]
+        assert sum(p.numel() for p in model.parameters()) == counted
+        assert loss.item() == pytest.approx(math.log(200), abs=0.15)
+        for table in (model.lm_head, model.token_embedding):
+            assert table.weight.grad.abs().sum() > 0
+
+    def test_the_rotary_base_changes_the_function(self):
+        tokens = torch.randint(0, 200, (1, 12))
+        logits = []
+        for rope_base in (10000.0, 1000000.0):
+            torch.manual_seed(0)
+            model = GPTLanguageModel(make_config(rope_base=rope_base)).eval()
+            randomize(model)
+            with torch.no_grad():
+                logits.append(model(tokens)[0])
+
+        assert not torch.allclose(logits[0], logits[1], atol=1e-3)
+
+
+class TestAttentionScoreClipping:
+    """Without QK-norm nothing bounds the attention scores; training clips them."""
+
+    def model(self, **overrides) -> GPTLanguageModel:
+        model = GPTLanguageModel(make_config(qk_norm=False, **overrides)).train()
+        randomize(model)
+        model.record_attention_scores()
+        return model
+
+    def scores(self, model: GPTLanguageModel, tokens: torch.Tensor) -> torch.Tensor:
+        """Every block's largest score per head, measured by one training pass."""
+        model(tokens)
+        return torch.stack([b.attention.largest_score.clone() for b in model.blocks])
+
+    def test_the_largest_score_of_each_head_is_recorded(self):
+        model = self.model(n_kv_head=4)
+        tokens = torch.randint(0, 200, (2, 24))
+        attention = model.blocks[0].attention
+
+        recorded = self.scores(model, tokens)[0]
+
+        x = model.blocks[0].attention_norm(model.token_embedding(tokens[:1]))
+        q = attention.q_proj(x).view(1, 24, 4, 16).transpose(1, 2)
+        k = attention.k_proj(x).view(1, 24, 4, 16).transpose(1, 2)
+        expected = attention.rope(q) @ attention.rope(k).transpose(-1, -2) / 4.0
+        expected = expected.masked_fill(~torch.ones(24, 24, dtype=torch.bool).tril(), 0)
+        assert torch.allclose(recorded, expected.abs().amax(dim=(0, 2, 3)), rtol=1e-4)
+        assert model.largest_attention_score() == pytest.approx(
+            max(float(b.attention.largest_score.max()) for b in model.blocks)
+        )
+
+    def test_a_head_over_the_limit_is_brought_back_to_it(self):
+        model = self.model(n_kv_head=4)
+        tokens = torch.randint(0, 200, (2, 24))
+        before = self.scores(model, tokens)[0]
+        limit = float(before.median())
+
+        model.clip_attention_scores(limit)
+
+        after = self.scores(model, tokens)[0]
+        assert (before > limit).any() and (before < limit).any()
+        assert torch.allclose(after, before.clamp(max=limit), rtol=1e-4)
+
+    def test_biases_are_scaled_with_their_weights(self):
+        model = self.model(n_kv_head=4, qkv_bias=True)
+        for block in model.blocks:
+            for projection in (block.attention.q_proj, block.attention.k_proj):
+                torch.nn.init.normal_(projection.bias, std=0.5)
+        tokens = torch.randint(0, 200, (2, 24))
+        before = self.scores(model, tokens)[0]
+        limit = float(before.median())
+
+        model.clip_attention_scores(limit)
+
+        after = self.scores(model, tokens)[0]
+        assert torch.allclose(after, before.clamp(max=limit), rtol=1e-4)
+
+    def test_heads_that_share_keys_all_end_up_under_the_limit(self):
+        model = self.model(n_kv_head=2)
+        tokens = torch.randint(0, 200, (2, 24))
+        before = self.scores(model, tokens)[0]
+        limit = 0.5 * float(before.min())
+
+        model.clip_attention_scores(limit)
+
+        after = self.scores(model, tokens)[0]
+        assert float(after.max()) == pytest.approx(limit, rel=1e-4)
+        assert (after <= limit * (1 + 1e-4)).all()
+
+    def test_scores_under_the_limit_leave_the_weights_alone(self):
+        model = self.model()
+        self.scores(model, torch.randint(0, 200, (2, 24)))
+        weights = model.blocks[0].attention.q_proj.weight.clone()
+
+        model.clip_attention_scores(1e9)
+
+        assert torch.equal(model.blocks[0].attention.q_proj.weight, weights)
+
+    def test_nothing_is_recorded_unasked_or_outside_training(self):
+        tokens = torch.randint(0, 200, (2, 24))
+        unasked = GPTLanguageModel(make_config(qk_norm=False)).train()
+        evaluating = self.model().eval()
+
+        unasked(tokens)
+        evaluating(tokens)
+
+        assert unasked.largest_attention_score() == 0.0
+        assert evaluating.largest_attention_score() == 0.0
+
+
+class TestBackwardByBlock:
+    """One block's gradients at a time, and still those of back-propagation."""
+
+    def batches(self) -> list:
+        return [
+            (torch.randint(0, 200, (2, 16)), torch.randint(0, 200, (2, 16)))
+            for _ in range(2)
+        ]
+
+    def gradients(self, model: GPTLanguageModel) -> dict:
+        return {
+            name: None if parameter.grad is None else parameter.grad.clone()
+            for name, parameter in model.named_parameters()
+        }
+
+    @pytest.mark.parametrize("overrides", [{}, MOE, {"qk_norm": False}])
+    def test_gradients_are_those_of_ordinary_backpropagation(self, overrides):
+        model = GPTLanguageModel(make_config(**overrides)).train()
+        randomize(model)
+        batches = self.batches()
+        losses = [
+            model(x, y, label_smoothing=0.1, return_logits=False)[1] for x, y in batches
+        ]
+        expected_loss = sum(losses) / len(losses)
+        expected_loss.backward()
+        expected = self.gradients(model)
+        model.zero_grad()
+
+        loss = model.backward_by_block(batches, lambda block: None, label_smoothing=0.1)
+
+        assert loss.item() == pytest.approx(expected_loss.item(), rel=1e-5)
+        for name, gradient in self.gradients(model).items():
+            if expected[name] is None:
+                assert gradient is None, name
+            else:
+                assert torch.allclose(gradient, expected[name], rtol=1e-4, atol=1e-6), (
+                    name
+                )
+
+    def test_blocks_are_handed_over_last_first_holding_only_their_own_gradients(self):
+        model = GPTLanguageModel(make_config()).train()
+        order, holding = [], []
+
+        def update(block):
+            order.append(list(model.blocks).index(block))
+            holding.append(
+                [
+                    index
+                    for index, other in enumerate(model.blocks)
+                    if other.attention.q_proj.weight.grad is not None
+                ]
+            )
+            for parameter in block.parameters():
+                parameter.grad = None
+
+        model.backward_by_block(self.batches(), update)
+
+        assert order == [2, 1, 0]
+        assert holding == [[2], [1], [0]]
+        assert model.token_embedding.weight.grad is not None
+
+    def test_the_pass_can_stop_above_frozen_blocks(self):
+        model = GPTLanguageModel(make_config()).train()
+        randomize(model)
+        batches = self.batches()
+        losses = [model(x, y, return_logits=False)[1] for x, y in batches]
+        (sum(losses) / len(losses)).backward()
+        expected = self.gradients(model)
+        model.zero_grad()
+
+        model.backward_by_block(batches, lambda block: None, first_block=1)
+
+        gradients = self.gradients(model)
+        for name, gradient in gradients.items():
+            if name.startswith("blocks.0."):
+                assert gradient is None, name
+            elif name.startswith("blocks."):
+                assert torch.allclose(gradient, expected[name], rtol=1e-4, atol=1e-6), (
+                    name
+                )
+        # The embedding is left with what the output projection gives it
+        model.zero_grad()
+        with torch.no_grad():
+            hidden = [model._hidden_states(x)[0] for x, _ in batches]
+        output_losses = [
+            torch.nn.functional.cross_entropy(
+                model.lm_head(h).flatten(0, 1), y.flatten()
+            )
+            for h, (_, y) in zip(hidden, batches, strict=True)
+        ]
+        (sum(output_losses) / len(output_losses)).backward()
+        assert torch.allclose(
+            gradients["token_embedding.weight"],
+            model.token_embedding.weight.grad,
+            rtol=1e-4,
+            atol=1e-6,
+        )
+
+    def test_a_loss_that_is_not_finite_updates_nothing(self):
+        model = GPTLanguageModel(make_config()).train()
+        with torch.no_grad():
+            model.norm.weight.fill_(float("nan"))
+        updated = []
+
+        loss = model.backward_by_block(self.batches(), updated.append)
+
+        assert not torch.isfinite(loss)
+        assert updated == []
+
+    def test_dropout_is_refused(self):
+        """A block runs twice, and would drop other activations the second time."""
+        model = GPTLanguageModel(make_config(dropout=0.1)).train()
+
+        with pytest.raises(ValueError, match="dropout"):
+            model.backward_by_block(self.batches(), lambda block: None)
+
+
 class TestCheckpointVersioning:
     def test_round_trip(self):
         config = make_config()
@@ -413,8 +714,9 @@ class TestScaleLadder:
             Config.autocomplete_preset(device="cpu"),
             make_config(),
             make_config(**MOE),
+            make_config(qk_norm=False),
         ],
-        ids=["2M", "autocomplete", "tiny", "tiny-moe"],
+        ids=["2M", "autocomplete", "tiny", "tiny-moe", "tiny-llama"],
     )
     def test_parameter_count_matches_real_model(self, config):
         model = GPTLanguageModel(config)
@@ -429,6 +731,7 @@ class TestScaleLadder:
             "20M": 2e7,
             "200M": 2e8,
             "2B": 2e9,
+            "7B": 7e9,
             "20B": 2e10,
             "200B": 2e11,
             "2T": 2e12,

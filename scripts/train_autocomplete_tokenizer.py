@@ -2,7 +2,9 @@
 """Train a 16K BPE tokenizer on the training text.
 
 Trains using HuggingFace tokenizers library with ByteLevel BPE.
-Special tokens: <pad>=0, <unk>=1, <bos>=2, <eos>=3.
+Special tokens: <pad>=0, <unk>=1, <bos>=2, <eos>=3. With --code-tokens the
+tokens of a code model follow them (fill-in-the-middle, file markers, chat
+turns, tool calls and some reserved ones).
 
 Output: models/tokenizer_autocomplete_16k/tokenizer.json
 """
@@ -18,6 +20,7 @@ from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from language_model.tokenizer_hf import CODE_SPECIAL_TOKENS
 from scripts.paths import AUTOCOMPLETE_TOKENIZER, AUTOCOMPLETE_VOCAB_SIZE
 
 logging.basicConfig(
@@ -62,6 +65,11 @@ def main() -> None:
     parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
     parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR)
     parser.add_argument(
+        "--code-tokens",
+        action="store_true",
+        help="Add the special tokens of a code model (see pretokenize_code.py)",
+    )
+    parser.add_argument(
         "--overwrite",
         action="store_true",
         help="Replace an existing tokenizer. Models trained with it stop working.",
@@ -89,9 +97,10 @@ def main() -> None:
     tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
     tokenizer.decoder = decoders.ByteLevel()
 
+    special_tokens = SPECIAL_TOKENS + (CODE_SPECIAL_TOKENS if args.code_tokens else [])
     trainer = trainers.BpeTrainer(
         vocab_size=args.vocab_size,
-        special_tokens=SPECIAL_TOKENS,
+        special_tokens=special_tokens,
         # All 256 bytes, so text with characters the corpus never used still
         # encodes instead of losing them.
         initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
@@ -118,7 +127,7 @@ def main() -> None:
     # Verify special tokens
     vocab = tokenizer.get_vocab()
     logger.info("Special tokens:")
-    for token in SPECIAL_TOKENS:
+    for token in special_tokens:
         token_id = vocab.get(token, "MISSING")
         logger.info(f"  {token} -> {token_id}")
 

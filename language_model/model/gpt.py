@@ -3,10 +3,12 @@
 One block design is used at every scale; only the numbers in the config change:
 
 - pre-norm residual blocks with RMSNorm
-- grouped-query attention with QK-norm and rotary position embeddings (RoPE)
+- grouped-query attention with rotary position embeddings (RoPE) and, unless
+  ``config.qk_norm`` is off, QK-norm. Without QK-norm the model is a Llama.
 - SwiGLU feed-forward, or a mixture of SwiGLU experts when ``config.use_moe``
-- tied input/output embeddings
-- key/value caching for generation, optional gradient checkpointing for training
+- tied input/output embeddings, unless ``config.tie_embeddings`` is off
+- key/value caching for generation; for training, optional gradient
+  checkpointing and a backward pass that goes one block at a time
 
 Mixed precision is owned by the training loop (wrap the forward pass in
 ``torch.autocast``); the model itself never changes dtype policy, and the loss is
@@ -15,7 +17,7 @@ always computed in float32.
 
 import logging
 import math
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 import torch
 import torch.nn as nn
@@ -31,11 +33,18 @@ ARCH_VERSION = 2
 
 # One entry per layer; an attention layer stores its rotated keys and values here.
 KVCache = List[Dict[str, torch.Tensor]]
+QKObserver = Callable[[torch.Tensor, torch.Tensor], None]
 
 # Most logits held at once by the chunked training loss (128 MiB of float32).
 # Full logits are batch * seq * vocab floats, which outgrows every other
 # activation as the vocabulary and context grow.
 LOSS_CHUNK_ELEMENTS = 2**25
+
+# Target id of a position that carries no loss (the default of F.cross_entropy).
+IGNORE_INDEX = -100
+
+# Positions of one sequence on which the largest attention score is measured
+SCORE_SAMPLE = 1024
 
 
 class VersionedModule(nn.Module):
@@ -133,7 +142,7 @@ class RotaryPositionalEmbedding(nn.Module):
 
 
 class GroupedQueryAttention(nn.Module):
-    """Causal grouped-query attention with QK-norm and RoPE.
+    """Causal grouped-query attention with RoPE and optional QK-norm.
 
     Uses ``n_kv_head`` key/value heads shared across ``n_head`` query heads, which
     shrinks the key/value projections and the generation cache by
@@ -143,6 +152,8 @@ class GroupedQueryAttention(nn.Module):
         config: Model configuration
         rope: Position table to share with other layers (created if omitted)
     """
+
+    largest_score: torch.Tensor
 
     def __init__(
         self, config: Any, rope: Optional[RotaryPositionalEmbedding] = None
@@ -157,19 +168,31 @@ class GroupedQueryAttention(nn.Module):
         self.attn_dropout = config.dropout
 
         kv_dim = self.n_kv_head * self.head_dim
-        self.q_proj = nn.Linear(config.n_embd, config.n_embd, bias=False)
-        self.k_proj = nn.Linear(config.n_embd, kv_dim, bias=False)
-        self.v_proj = nn.Linear(config.n_embd, kv_dim, bias=False)
+        bias = config.qkv_bias
+        self.q_proj = nn.Linear(config.n_embd, config.n_embd, bias=bias)
+        self.k_proj = nn.Linear(config.n_embd, kv_dim, bias=bias)
+        self.v_proj = nn.Linear(config.n_embd, kv_dim, bias=bias)
         self.o_proj = nn.Linear(config.n_embd, config.n_embd, bias=False)
         self.o_proj._is_residual_projection = True  # type: ignore[assignment]
 
-        self.q_norm = RMSNorm(self.head_dim)
-        self.k_norm = RMSNorm(self.head_dim)
+        self.qk_norm = config.qk_norm
+        if self.qk_norm:
+            self.q_norm = RMSNorm(self.head_dim)
+            self.k_norm = RMSNorm(self.head_dim)
+
+        # The largest attention score of each query head in the last training
+        # batch, kept when record_scores is on (see clip_scores).
+        self.record_scores = False
+        self.register_buffer(
+            "largest_score", torch.zeros(self.n_head), persistent=False
+        )
 
         self.rope = (
             rope
             if rope is not None
-            else RotaryPositionalEmbedding(self.head_dim, config.block_size)
+            else RotaryPositionalEmbedding(
+                self.head_dim, config.block_size, config.rope_base
+            )
         )
 
     def _expand_kv(self, x: torch.Tensor) -> torch.Tensor:
@@ -184,7 +207,11 @@ class GroupedQueryAttention(nn.Module):
         )
 
     def forward(
-        self, x: torch.Tensor, cache: Optional[Dict[str, torch.Tensor]] = None
+        self,
+        x: torch.Tensor,
+        cache: Optional[Dict[str, torch.Tensor]] = None,
+        *,
+        observe_qk: Optional[QKObserver] = None,
     ) -> torch.Tensor:
         """Attend over ``x`` and, when ``cache`` is given, everything cached before it."""
         batch_size, seq_len, _ = x.shape
@@ -196,8 +223,18 @@ class GroupedQueryAttention(nn.Module):
         q, k, v = q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
 
         past_len = cache["k"].shape[2] if cache else 0
-        q = self.rope(self.q_norm(q), offset=past_len)
-        k = self.rope(self.k_norm(k), offset=past_len)
+        if self.qk_norm:
+            q, k = self.q_norm(q), self.k_norm(k)
+        q = self.rope(q, offset=past_len)
+        k = self.rope(k, offset=past_len)
+        if observe_qk is not None:
+            # Training-only auxiliary losses see the actual rotated, grouped
+            # projections. Do not persist activations on the module.
+            if cache is not None:
+                raise ValueError("Observing attention requires an uncached sequence")
+            observe_qk(q, k)
+        if self.record_scores and self.training:
+            self._record_largest_scores(q, k)
 
         if cache is not None:
             if past_len:
@@ -229,6 +266,39 @@ class GroupedQueryAttention(nn.Module):
 
         out = out.transpose(1, 2).reshape(batch_size, seq_len, self.n_embd)
         return self.o_proj(out)
+
+    @torch.no_grad()
+    def _record_largest_scores(self, q: torch.Tensor, k: torch.Tensor) -> None:
+        """Measure each query head's largest score on the batch's first sequence."""
+        length = min(q.shape[2], SCORE_SAMPLE)
+        queries = q[:1, :, :length].float()
+        keys = self._expand_kv(k[:1, :, :length]).float()
+        scores = queries @ keys.transpose(-1, -2) / math.sqrt(self.head_dim)
+        allowed = torch.ones(length, length, dtype=torch.bool, device=q.device).tril()
+        self.largest_score.copy_(
+            scores.masked_fill(~allowed, 0.0).abs().amax(dim=(0, 2, 3))
+        )
+
+    @torch.no_grad()
+    def clip_scores(self, max_score: float) -> None:
+        """Scale down the queries and keys of heads whose scores exceed ``max_score``.
+
+        A head whose largest recorded score is ``s > max_score`` has its query
+        and key projections each multiplied by ``sqrt(max_score / s)``, which
+        brings that score back to ``max_score`` and changes nothing else about
+        what the head attends to. Key/value heads are shared, so one takes the
+        factor of the query head in its group that needs the most.
+        """
+        shrink = (max_score / self.largest_score.clamp_min(1e-12)).clamp(max=1.0)
+        if not bool((shrink < 1.0).any()):
+            return
+        per_query = shrink.sqrt().repeat_interleave(self.head_dim)
+        per_key = shrink.view(self.n_kv_head, self.n_rep).amin(dim=1).sqrt()
+        per_key = per_key.repeat_interleave(self.head_dim)
+        for projection, factor in ((self.q_proj, per_query), (self.k_proj, per_key)):
+            projection.weight.mul_(factor[:, None])
+            if projection.bias is not None:
+                projection.bias.mul_(factor)
 
 
 class SwiGLU(nn.Module):
@@ -330,16 +400,27 @@ class TransformerBlock(nn.Module):
         self.ffn_norm = RMSNorm(config.n_embd)
 
     def forward(
-        self, x: torch.Tensor, cache: Optional[Dict[str, torch.Tensor]] = None
+        self,
+        x: torch.Tensor,
+        cache: Optional[Dict[str, torch.Tensor]] = None,
+        *,
+        observe_qk: Optional[QKObserver] = None,
     ) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
         """Returns (hidden states, auxiliary loss or None)."""
-        x = x + self.attention(self.attention_norm(x), cache)
+        x = x + self.attention(self.attention_norm(x), cache, observe_qk=observe_qk)
 
         ffn_input = self.ffn_norm(x)
         if self.use_moe:
             ffn_output, aux_loss = self.feed_forward(ffn_input)
             return x + ffn_output, aux_loss
         return x + self.feed_forward(ffn_input), None
+
+
+def gradient_of(leaf: torch.Tensor) -> torch.Tensor:
+    """The gradient a backward pass left on ``leaf``."""
+    gradient = leaf.grad
+    assert gradient is not None  # only asked of tensors the loss depends on
+    return gradient
 
 
 def init_linear(module: nn.Linear, n_layer: int) -> None:
@@ -378,14 +459,15 @@ class GPTLanguageModel(VersionedModule):
 
         self.token_embedding = nn.Embedding(self.vocab_size, config.n_embd)
         self.rope = RotaryPositionalEmbedding(
-            config.n_embd // config.n_head, config.block_size
+            config.n_embd // config.n_head, config.block_size, config.rope_base
         )
         self.blocks = nn.ModuleList(
             [TransformerBlock(config, self.rope) for _ in range(config.n_layer)]
         )
         self.norm = RMSNorm(config.n_embd)
         self.lm_head = nn.Linear(config.n_embd, self.vocab_size, bias=False)
-        self.lm_head.weight = self.token_embedding.weight
+        if config.tie_embeddings:
+            self.lm_head.weight = self.token_embedding.weight
 
         self.apply(self._init_weights)
 
@@ -393,7 +475,7 @@ class GPTLanguageModel(VersionedModule):
 
     def _init_weights(self, module: nn.Module) -> None:
         """Initialise one submodule."""
-        if module is self.lm_head:
+        if module is self.lm_head and self.config.tie_embeddings:
             # Tied to the token embedding, which owns the initialisation.
             return
         if isinstance(module, nn.Linear):
@@ -404,6 +486,30 @@ class GPTLanguageModel(VersionedModule):
     def _count_parameters(self) -> int:
         """Count trainable parameters."""
         return sum(p.numel() for p in self.parameters() if p.requires_grad)
+
+    def attention_layers(self) -> List[GroupedQueryAttention]:
+        """The attention layer of every block."""
+        return [m for m in self.modules() if isinstance(m, GroupedQueryAttention)]
+
+    def record_attention_scores(self) -> None:
+        """From now on, keep each head's largest attention score while training."""
+        for layer in self.attention_layers():
+            layer.record_scores = True
+
+    def largest_attention_score(self) -> float:
+        """The largest attention score recorded in the last training batch."""
+        layers = self.attention_layers()
+        return max(float(layer.largest_score.max()) for layer in layers)
+
+    def clip_attention_scores(self, max_score: float) -> None:
+        """Bring every head's attention scores back under ``max_score``.
+
+        Without QK-norm nothing bounds the scores, and an optimizer that takes
+        steps of a fixed size, as Muon does, grows them until attention
+        saturates and training breaks down.
+        """
+        for layer in self.attention_layers():
+            layer.clip_scores(max_score)
 
     def forward(
         self,
@@ -417,7 +523,8 @@ class GPTLanguageModel(VersionedModule):
 
         Args:
             idx: Token ids of shape (batch, seq)
-            targets: Next-token ids of shape (batch, seq); enables the loss
+            targets: Next-token ids of shape (batch, seq); enables the loss.
+                Positions whose target is ``IGNORE_INDEX`` carry no loss.
             kv_cache: One dict per layer, as built by ``generate``. When given,
                 ``idx`` holds only the tokens that are not in the cache yet.
             label_smoothing: Label smoothing applied to the cross-entropy loss
@@ -488,7 +595,7 @@ class GPTLanguageModel(VersionedModule):
                 total = total + self._chunk_loss_sum(
                     hidden[chunk], targets[chunk], label_smoothing
                 )
-        return total / targets.numel()
+        return total / (targets != IGNORE_INDEX).sum()
 
     def _hidden_states(
         self, idx: torch.Tensor, kv_cache: Optional[KVCache] = None
@@ -517,6 +624,92 @@ class GPTLanguageModel(VersionedModule):
                 aux_loss = block_aux if aux_loss is None else aux_loss + block_aux
 
         return self.norm(x), aux_loss
+
+    def backward_by_block(
+        self,
+        batches: Sequence[Tuple[torch.Tensor, torch.Tensor]],
+        update: Callable[[nn.Module], None],
+        label_smoothing: float = 0.0,
+        first_block: int = 0,
+    ) -> torch.Tensor:
+        """Back-propagate the batches of one update a block at a time.
+
+        Back-propagating through the whole model leaves a gradient for every
+        weight: as much memory again as the model. Here the forward pass keeps
+        only what each block was given. The backward pass then runs one block
+        a second time, sets its gradients and calls ``update(block)``, which is
+        expected to apply and clear them before the block below gets its turn.
+        The gradients are the ones ``forward`` and ``loss.backward()`` give; the
+        price is that every block runs twice.
+
+        Args:
+            batches: (token ids, next-token ids) pairs. The loss is their mean,
+                as it is when gradients are accumulated over them.
+            update: Called with each block once its gradients are complete,
+                last block first. A block whose parameters need no gradients
+                only passes the gradient on, and is handed over all the same.
+            label_smoothing: Label smoothing applied to the cross-entropy loss
+            first_block: Where the backward pass stops. The blocks below it
+                get no gradients, and the embedding only that of the output
+                projection it is tied to. For training with those blocks
+                frozen.
+
+        Returns:
+            The loss. The gradients of the embedding and the final norm are
+            left for the caller, with any that ``update`` did not clear. When
+            the loss is not finite, no block has been handed to ``update``.
+        """
+        if self.config.dropout > 0:
+            raise ValueError(
+                "A backward pass by block runs every block twice, and dropout "
+                "would not drop the same activations both times. Set dropout to 0."
+            )
+        share = 1.0 / len(batches)
+
+        with torch.no_grad():
+            kept = []
+            for idx, _ in batches:
+                x = self.token_embedding(idx)
+                states = []
+                for position, block in enumerate(self.blocks):
+                    if position >= first_block:
+                        states.append(x)
+                    x = block(x)[0]
+                states.append(x)
+                kept.append(states)
+
+        loss = torch.zeros((), device=batches[0][0].device)
+        upstream: List[torch.Tensor] = []
+        for (_, targets), states in zip(batches, kept, strict=True):
+            hidden = states.pop().requires_grad_()
+            batch_loss = share * self._chunked_loss(
+                self.norm(hidden), targets, label_smoothing
+            )
+            batch_loss.backward()
+            upstream.append(gradient_of(hidden))
+            loss += batch_loss.detach()
+        if not torch.isfinite(loss):
+            return loss
+
+        for block in reversed(self.blocks[first_block:]):
+            for position, states in enumerate(kept):
+                given = states.pop().requires_grad_()
+                out, aux_loss = block(given)
+                if aux_loss is None:
+                    out.backward(upstream[position])
+                else:
+                    torch.autograd.backward(
+                        [out, aux_loss],
+                        [upstream[position], aux_loss.new_tensor(share)],
+                    )
+                    loss += share * aux_loss.detach()
+                upstream[position] = gradient_of(given)
+            update(block)
+
+        if first_block == 0:
+            for (idx, _), gradient in zip(batches, upstream, strict=True):
+                self.token_embedding(idx).backward(gradient)
+        return loss
 
     def generate(
         self,
