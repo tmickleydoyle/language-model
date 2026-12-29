@@ -1,8 +1,10 @@
 # language-model
 
-**[tmd1-2b: Python and analytics on Ollama](releases/tmd1-2b/README.md)** —
-model details, import recipe, tested examples and limitations for the experimental
-1.99B-parameter GGUF. Weights are not stored in Git.
+**[tmd1-2b for Ollama](releases/tmd1-2b/README.md)** drafts short Python scripts
+for sums, averages, medians, minimums, maximums and counts on JSON lists.
+It can request a statistics operation from an application, but plain chat is
+not a reliable calculator. The model card includes download instructions,
+a tested example and evaluation results. Weights are not stored in Git.
 
 A decoder-only transformer in PyTorch with one block design from 2 million to
 2 trillion parameters, a training loop that resumes where it stopped, and a

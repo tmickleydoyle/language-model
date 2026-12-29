@@ -1,0 +1,10 @@
+{
+  "stop": [
+    "<|im_end|>",
+    "<eos>"
+  ],
+  "num_ctx": 1024,
+  "num_predict": 160,
+  "temperature": 0,
+  "repeat_penalty": 1
+}

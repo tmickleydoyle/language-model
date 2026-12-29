@@ -11,23 +11,52 @@ tags:
 - experimental
 ---
 
-# tmd1-2b — Python scripts and numerical tool requests
+# tmd1-2b: Python scripts and statistics requests
 
-**Experimental, English, 1.99B parameters.** This is the conversation build of a
-small decoder trained from scratch. It is most useful for drafting short Python
-scripts that read a JSON list and print a result. It can also propose a statistics
-operation for a program to check and execute.
+**tmd1-2b drafts short Python scripts for simple calculations on lists of numbers.**
+It is an experimental English model with 1.99 billion parameters, trained from
+scratch. Give it one operation, the input format and the output you want.
 
-**Do not use its direct numerical answers as a calculator.** In a local test it
-returned only 2 of 81 exact answers without tools. It passed 19 of 24 simple
-Python tasks. Neither result measures general chat or production reliability.
+## What can it do?
+
+| Your goal | What to expect |
+| --- | --- |
+| Write a small Python script | Ask for a sum, mean, median, minimum, maximum or count. The tested scripts read a nonempty JSON list from standard input and print one number. Review the code before running it. |
+| Ask for a statistic in an application | If the application offers `calculate_statistics`, the model can request an operation such as `median`. The application must check the request and calculate the answer. |
+| Get an exact number from plain chat | **Not reliable.** Without tools, only 2 of 81 answers were exact. Use Python or a calculator instead. |
+| Work with files or run code | The model generates text. It cannot open a spreadsheet, inspect your files or run a script on its own. |
+
+In a local test, **19 of 24 generated Python scripts passed all four test inputs**.
+These tasks covered six simple operations, not general software development.
+This release has not demonstrated reliable multi-step analysis, general chat,
+code completion or fill-in-the-middle generation.
+
+## Quick start with Ollama
+
+For a private repository, you need access to the model and must register your
+[Ollama public SSH key with Hugging Face](https://huggingface.co/docs/hub/ollama#run-private-ggufs-from-the-hugging-face-hub).
+Signing in with the Hugging Face CLI alone does not authenticate Ollama. If you
+cannot use SSH authentication, use the manual download instructions below.
+
+```sh
+ollama pull hf.co/tmickleydoyle/tmd1-2b
+ollama show hf.co/tmickleydoyle/tmd1-2b
+ollama run hf.co/tmickleydoyle/tmd1-2b 'could you write Python to print the sum of a nonempty list of numbers? read json from stdin and output a single number'
+```
+
+The repository contains one GGUF. The pull uses the root-level `template` and
+`params` files. Look for `completion` and `tools` in the output of `ollama show`.
+For the examples below, use `hf.co/tmickleydoyle/tmd1-2b` as the model name if
+you pulled directly, or `tmd1-2b:conversation` if you imported manually.
 
 ## Files
 
 | File | Purpose |
 | --- | --- |
 | `tmd1-2b-conversation-Q5_0.gguf` | Self-contained decoder, tokenizer and merged update; 1,452,986,912 bytes (about 1.35 GiB) |
-| `Modelfile` | Local Ollama import recipe with chat template, tool names and stop tokens |
+| `template` | Go chat template for direct Ollama pulls, including the tool-call format |
+| `params` | Ollama generation defaults, context limit and stop tokens in JSON |
+| `Modelfile` | Equivalent recipe for a manual import from the downloaded GGUF |
 | `README.md` | Setup, worked examples, measurements and limitations |
 
 The weights belong in the model repository, **not** in the source checkout.
@@ -35,7 +64,7 @@ This build needs no base model, adapter download, custom Python model class or
 remote code. It is not the older `:tools` or `:latest` build. It does not include
 a separate span-copy head, tool implementations, training data or optimizer state.
 
-## Install with Ollama
+## Manual download and import with Ollama
 
 Use a running local Ollama server (tested with 0.40.25 on an M1 Pro with 32 GiB
 unified memory). The GGUF size is not the memory requirement. Allow space for
@@ -44,13 +73,13 @@ the download, Ollama's own storage, context cache and runtime buffers.
 1. Download **both** the GGUF and `Modelfile` from the same Hub revision into
    an empty directory. Use the Files tab, or the following Python example with
    `huggingface_hub` installed. For a private repository, sign in first with a
-   read-capable account. Replace `OWNER` with the namespace from the model page.
+   read-capable account.
 
 ```python
 from huggingface_hub import snapshot_download
 
 snapshot_download(
-    repo_id="OWNER/tmd1-2b",
+    repo_id="tmickleydoyle/tmd1-2b",
     allow_patterns=["tmd1-2b-conversation-Q5_0.gguf", "Modelfile", "README.md"],
     local_dir="tmd1-2b",
 )
@@ -239,6 +268,9 @@ separate license for these weights.
 
 ## Troubleshooting
 
+- **Pull denied or model not found:** confirm that you have read access and that
+  the Ollama public SSH key is linked to the same account. Never share the
+  private key. If the pull still fails, try the manual import.
 - **No Modelfile or GGUF:** check the current directory, exact filename, file
   size and checksum. A Git LFS pointer is not the weights.
 - **Model does not support tools:** verify the local tag and recreate under a
