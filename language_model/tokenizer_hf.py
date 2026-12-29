@@ -1,6 +1,7 @@
 """A thin wrapper around a HuggingFace ``tokenizers`` tokenizer."""
 
 import hashlib
+import json
 from pathlib import Path
 from typing import Any, Optional, Union
 
@@ -28,18 +29,25 @@ CODE_SPECIAL_TOKENS = [
 ]
 
 
+def token_name(value: Any) -> Optional[str]:
+    """A special token as tokenizer_config.json has it: a name, or a record of one."""
+    return value.get("content") if isinstance(value, dict) else value
+
+
 class HFTokenizer:
     """A BPE tokenizer loaded from ``tokenizer.json``, with its special tokens."""
 
-    # Special tokens; load() replaces the ids with the tokenizer's own
-    PAD_TOKEN = "<pad>"
-    UNK_TOKEN = "<unk>"
-    BOS_TOKEN = "<bos>"
-    EOS_TOKEN = "<eos>"
+    # Special tokens of a tokenizer trained here. load() replaces the ids
+    # with the tokenizer's own, and the names too when the tokenizer came
+    # with a pretrained model, which may have no <bos> or <unk> at all.
+    PAD_TOKEN: Optional[str] = "<pad>"
+    UNK_TOKEN: Optional[str] = "<unk>"
+    BOS_TOKEN: Optional[str] = "<bos>"
+    EOS_TOKEN: Optional[str] = "<eos>"
 
     PAD_TOKEN_ID = 0
-    UNK_TOKEN_ID = 1
-    BOS_TOKEN_ID = 2
+    UNK_TOKEN_ID: Optional[int] = 1
+    BOS_TOKEN_ID: Optional[int] = 2
     EOS_TOKEN_ID = 3
 
     def __init__(self, tokenizer_path: Optional[Union[str, Path]] = None) -> None:
@@ -72,21 +80,33 @@ class HFTokenizer:
             raise FileNotFoundError(f"Tokenizer not found at {tokenizer_file}")
 
         self._tokenizer = Tokenizer.from_file(str(tokenizer_file))
-        self._literal = Tokenizer.from_file(str(tokenizer_file))
-        self._literal.encode_special_tokens = True
+        # Without the tokens that are found by their names. Marking them as
+        # text is not enough: a published tokenizer may not mark its
+        # fill-in-the-middle tokens as special in the first place.
+        spec = json.loads(tokenizer_file.read_text(encoding="utf-8"))
+        spec["added_tokens"] = []
+        self._literal = Tokenizer.from_str(json.dumps(spec))
         self.fingerprint = hashlib.sha256(tokenizer_file.read_bytes()).hexdigest()[:16]
 
-        # Verify special tokens
-        vocab = self._tokenizer.get_vocab()
-        assert self.PAD_TOKEN in vocab, f"Missing {self.PAD_TOKEN} token"
-        assert self.BOS_TOKEN in vocab, f"Missing {self.BOS_TOKEN} token"
-        assert self.EOS_TOKEN in vocab, f"Missing {self.EOS_TOKEN} token"
+        # A tokenizer that came with a pretrained model names its special
+        # tokens in the file transformers reads them from
+        settings_file = tokenizer_file.with_name("tokenizer_config.json")
+        if settings_file.exists():
+            settings = json.loads(settings_file.read_text(encoding="utf-8"))
+            self.PAD_TOKEN = token_name(settings.get("pad_token"))
+            self.UNK_TOKEN = token_name(settings.get("unk_token"))
+            self.BOS_TOKEN = token_name(settings.get("bos_token"))
+            self.EOS_TOKEN = token_name(settings.get("eos_token"))
 
-        # Update token IDs from actual vocab
-        self.PAD_TOKEN_ID = vocab[self.PAD_TOKEN]
-        self.UNK_TOKEN_ID = vocab.get(self.UNK_TOKEN, 1)
-        self.BOS_TOKEN_ID = vocab[self.BOS_TOKEN]
+        vocab = self._tokenizer.get_vocab()
+        if self.EOS_TOKEN not in vocab:
+            raise ValueError(
+                f"{tokenizer_file} has no {self.EOS_TOKEN} token to end a text with"
+            )
         self.EOS_TOKEN_ID = vocab[self.EOS_TOKEN]
+        self.PAD_TOKEN_ID = vocab.get(self.PAD_TOKEN, self.EOS_TOKEN_ID)
+        self.UNK_TOKEN_ID = vocab.get(self.UNK_TOKEN)
+        self.BOS_TOKEN_ID = vocab.get(self.BOS_TOKEN)
 
     def check_fingerprint(self, expected: Optional[str], owner: str) -> None:
         """Raise if ``owner`` (token files or a model) was made with another tokenizer.
@@ -134,6 +154,10 @@ class HFTokenizer:
         contains the string ``<eos>`` must not end the sequence.
         """
         return self._literal.encode(text).ids
+
+    def literal_offsets(self, text: str) -> list[tuple[int, int]]:
+        """Character spans in the same full-text encoding as encode_literal."""
+        return self._literal.encode(text).offsets
 
     def decode(self, token_ids: list, skip_special_tokens: bool = False) -> str:
         """Decode token IDs to text."""

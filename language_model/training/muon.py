@@ -185,6 +185,30 @@ class Muon(Optimizer):
 
         return loss
 
+    @torch.no_grad()
+    def step_matrices(self) -> None:
+        """Update the Muon parameters that have a gradient, then drop those gradients.
+
+        For a backward pass that reaches one block at a time: the matrices of
+        a block are updated and their gradients freed before the next block's
+        exist. The AdamW parameters keep their gradients for ``step``, which
+        counts one update however many times this was called before it.
+        """
+        self._step_muon()
+        for p in self.muon_params:
+            p.grad = None
+
+    def release_frozen(self) -> None:
+        """Drop the momentum of the matrices that are no longer trained.
+
+        A matrix whose ``requires_grad`` is off gets no updates, and its
+        momentum is as large as the matrix. It starts from zero momentum when
+        it is trained again.
+        """
+        for p in self.muon_params:
+            if not p.requires_grad:
+                self.muon_state.pop(p, None)
+
     def _step_muon(self) -> None:
         """Update parameters using Muon optimizer."""
         by_shape: Dict[torch.Size, List[torch.nn.Parameter]] = {}
@@ -269,19 +293,20 @@ class Muon(Optimizer):
             p.addcdiv_(exp_avg, denom, value=-step_size)
 
     def state_dict(self) -> Dict[str, Any]:
-        """Serialize optimizer state keyed by parameter index."""
+        """Optimizer state keyed by parameter index.
+
+        The tensors are the optimizer's own, not copies: the state of a large
+        model is as large as the model. Save them before the next step.
+        """
         muon_buffers = {}
         for i, p in enumerate(self.muon_params):
             if p in self.muon_state:
-                muon_buffers[i] = self.muon_state[p].clone().cpu()
+                muon_buffers[i] = self.muon_state[p]
 
         adamw_buffers = {}
         for i, p in enumerate(self.adamw_params):
             if p in self.adamw_state:
-                adamw_buffers[i] = {
-                    "exp_avg": self.adamw_state[p]["exp_avg"].clone().cpu(),
-                    "exp_avg_sq": self.adamw_state[p]["exp_avg_sq"].clone().cpu(),
-                }
+                adamw_buffers[i] = dict(self.adamw_state[p])
 
         return {
             "muon_buffers": muon_buffers,
@@ -290,18 +315,22 @@ class Muon(Optimizer):
         }
 
     def load_state_dict(self, state: Dict[str, Any]) -> None:
-        """Restore optimizer state from a serialized state dict."""
+        """Restore optimizer state from a serialized state dict.
+
+        The tensors are copied, so ``state`` may be a checkpoint that is
+        memory-mapped from a file that training will replace.
+        """
         self.adamw_step = state["adamw_step"]
 
         for i, buf in state["muon_buffers"].items():
             p = self.muon_params[i]
-            self.muon_state[p] = buf.to(p.device)
+            self.muon_state[p] = buf.to(p.device, copy=True)
 
         for i, bufs in state["adamw_buffers"].items():
             p = self.adamw_params[i]
             self.adamw_state[p] = {
-                "exp_avg": bufs["exp_avg"].to(p.device),
-                "exp_avg_sq": bufs["exp_avg_sq"].to(p.device),
+                "exp_avg": bufs["exp_avg"].to(p.device, copy=True),
+                "exp_avg_sq": bufs["exp_avg_sq"].to(p.device, copy=True),
             }
 
     def zero_grad(self, set_to_none: bool = True) -> None:

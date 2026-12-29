@@ -26,7 +26,7 @@ import logging
 import shutil
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Tuple
 
 import torch
 from tokenizers import Tokenizer
@@ -46,9 +46,10 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_CHECKPOINT = CODE_MODEL / "best_model.pth"
 
-# Fixed by the model code: RMSNorm's epsilon and the base of the RoPE frequencies
+# Fixed by the model code: RMSNorm's epsilon
 RMS_NORM_EPS = 1e-6
-ROPE_BASE = 10000.0
+# The size at which transformers splits a model's weights into several files
+SHARD_BYTES = 5 * 10**9
 
 # ChatML, the turns pretokenize_code.py writes edit samples in
 CHAT_TEMPLATE = (
@@ -82,39 +83,53 @@ def load_llama(
     return config, checkpoint, tokenizer
 
 
-def llama_tensors(
-    state: Dict[str, torch.Tensor], n_layer: int
-) -> Dict[str, torch.Tensor]:
-    """The weights under the names transformers gives the weights of a Llama.
+def llama_names(config: Config) -> Dict[str, str]:
+    """The name transformers gives each weight of a Llama, by the name it has here.
 
-    The output projection is left out: it is the embedding table, and both
+    An output projection that is the embedding table is left out: both
     transformers and llama.cpp tie the two when it is missing.
     """
-    tensors = {
-        "model.embed_tokens.weight": state["token_embedding.weight"],
-        "model.norm.weight": state["norm.weight"],
+    names = {
+        "token_embedding.weight": "model.embed_tokens.weight",
+        "norm.weight": "model.norm.weight",
     }
-    for layer in range(n_layer):
+    if not config.tie_embeddings:
+        names["lm_head.weight"] = "lm_head.weight"
+    for layer in range(config.n_layer):
         ours, theirs = f"blocks.{layer}", f"model.layers.{layer}"
         for name in "qkvo":
-            tensors[f"{theirs}.self_attn.{name}_proj.weight"] = state[
-                f"{ours}.attention.{name}_proj.weight"
-            ]
+            projection = f"{name}_proj.weight"
+            names[f"{ours}.attention.{projection}"] = f"{theirs}.self_attn.{projection}"
+        if config.qkv_bias:
+            for name in "qkv":
+                bias = f"{name}_proj.bias"
+                names[f"{ours}.attention.{bias}"] = f"{theirs}.self_attn.{bias}"
         for name in ("gate", "up", "down"):
-            tensors[f"{theirs}.mlp.{name}_proj.weight"] = state[
-                f"{ours}.feed_forward.{name}_proj.weight"
-            ]
-        tensors[f"{theirs}.input_layernorm.weight"] = state[
-            f"{ours}.attention_norm.weight"
-        ]
-        tensors[f"{theirs}.post_attention_layernorm.weight"] = state[
-            f"{ours}.ffn_norm.weight"
-        ]
+            projection = f"{name}_proj.weight"
+            names[f"{ours}.feed_forward.{projection}"] = f"{theirs}.mlp.{projection}"
+        names[f"{ours}.attention_norm.weight"] = f"{theirs}.input_layernorm.weight"
+        names[f"{ours}.ffn_norm.weight"] = f"{theirs}.post_attention_layernorm.weight"
+    return names
+
+
+def llama_tensors(
+    state: Dict[str, torch.Tensor], config: Config
+) -> Dict[str, torch.Tensor]:
+    """The weights under the names transformers gives the weights of a Llama."""
+    tensors = {theirs: state[ours] for ours, theirs in llama_names(config).items()}
+    if config.qkv_bias:
+        # A Llama has a bias on all four projections of a layer or on none
+        for layer in range(config.n_layer):
+            tensors[f"model.layers.{layer}.self_attn.o_proj.bias"] = torch.zeros(
+                config.n_embd
+            )
     return tensors
 
 
-def llama_config(config: Config, tokenizer: HFTokenizer) -> Dict[str, Any]:
-    """The model's shape as a transformers LlamaConfig."""
+def llama_config(
+    config: Config, tokenizer: HFTokenizer, dtype: torch.dtype
+) -> Dict[str, Any]:
+    """The model's shape as a transformers LlamaConfig, for weights of ``dtype``."""
     return {
         "architectures": ["LlamaForCausalLM"],
         "model_type": "llama",
@@ -126,15 +141,15 @@ def llama_config(config: Config, tokenizer: HFTokenizer) -> Dict[str, Any]:
         "num_key_value_heads": config.n_kv_head,
         "max_position_embeddings": config.block_size,
         "rms_norm_eps": RMS_NORM_EPS,
-        "rope_theta": ROPE_BASE,
+        "rope_theta": config.rope_base,
         "hidden_act": "silu",
-        "attention_bias": False,
+        "attention_bias": config.qkv_bias,
         "mlp_bias": False,
-        "tie_word_embeddings": True,
+        "tie_word_embeddings": config.tie_embeddings,
         "bos_token_id": tokenizer.BOS_TOKEN_ID,
         "eos_token_id": tokenizer.EOS_TOKEN_ID,
         "pad_token_id": tokenizer.PAD_TOKEN_ID,
-        "torch_dtype": "float32",
+        "torch_dtype": str(dtype).removeprefix("torch."),
     }
 
 
@@ -176,7 +191,7 @@ def generation_config(tokenizer: HFTokenizer) -> Dict[str, Any]:
 CARD_HEADER = """---
 library_name: transformers
 pipeline_tag: text-generation
-tags:
+{base_model}tags:
 - llama
 {tags}---
 
@@ -184,9 +199,8 @@ tags:
 
 A Llama with {parameters:,} parameters: {n_layer} layers, {n_embd} wide,
 {n_head} query heads over {n_kv_head} for keys and values, a context of
-{block_size} tokens and a byte-level BPE vocabulary of {vocab_size}. Trained
-from scratch with
-[language-model](https://github.com/tmickleydoyle/language-model){progress}.
+{block_size} tokens and a byte-level BPE vocabulary of {vocab_size}.
+{origin}
 
 ## Use
 
@@ -195,7 +209,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 
 path = "your-name/{name}"  # or the directory this file is in
 tokenizer = AutoTokenizer.from_pretrained(path)
-model = AutoModelForCausalLM.from_pretrained(path)
+model = AutoModelForCausalLM.from_pretrained(path, torch_dtype="auto")
 
 
 def write(prompt, max_new_tokens=64):
@@ -206,10 +220,18 @@ def write(prompt, max_new_tokens=64):
 ```
 """
 
-CARD_CODE = """
+REPOSITORY = "[language-model](https://github.com/tmickleydoyle/language-model)"
+
+CARD_TRAINED_HERE = """
 The model was trained on three kinds of prompt, and each is used the way it
 was trained.
+"""
 
+CARD_PUBLISHED = """
+The model is used with the prompts it was trained on.
+"""
+
+CARD_FILL = """
 **Fill in at a cursor.** What is before the cursor and what is after it; the
 model writes what goes in between:
 
@@ -218,7 +240,9 @@ before = "export function total(items: Item[]) {\\n  return "
 after = "\\n}\\n"
 write(f"<|fim_prefix|>{before}<|fim_suffix|>{after}<|fim_middle|>")
 ```
+"""
 
+CARD_CHANGE = """
 **Change a file.** A request, then the file under its path. The answer is
 search/replace blocks, or "No changes needed.":
 
@@ -229,7 +253,9 @@ prompt = tokenizer.apply_chat_template(
 )
 write(prompt, max_new_tokens=256)
 ```
+"""
 
+CARD_CONTINUE = """
 **Continue a file.** A repository, a path, and how the file starts:
 
 ```python
@@ -245,6 +271,24 @@ encoded as text: `tokenizer(text, split_special_tokens=True)`.
 chat endpoints build these prompts by themselves.
 """
 
+CARD_PYTHON = r"""
+Experimental single-file Python model. The reported steps and validation
+loss describe the current training phase, not executable correctness.
+Review any generated code before running it.
+
+```python
+request = "Use the standard library to print the median of a JSON list on stdin."
+prompt = tokenizer.apply_chat_template(
+    [{"role": "user", "content": request}], tokenize=False, add_generation_prompt=True
+)
+write(prompt, max_new_tokens=256)
+write("import json\nvalues = json.loads(")
+before = "def mean(values):\n    return "
+after = " if values else None\n"
+write(f"<|fim_prefix|>{before}<|fim_suffix|>{after}<|fim_middle|>")
+```
+"""
+
 CARD_TEXT = """
 The model continues text: `write("Once upon a time")`.
 """
@@ -256,10 +300,24 @@ def model_card(
     """The README the Hub shows for the model: what it is and how to use it."""
     progress = ""
     step, loss = checkpoint.get("step"), checkpoint.get("best_val_loss")
-    if step is not None and loss is not None:
+    trained = step is not None and loss is not None
+    if trained:
         progress = f" for {step:,} steps, to a validation loss of {loss:.2f}"
+    source = checkpoint.get("imported_from")
+    if source is None:
+        origin = f"Trained from scratch with {REPOSITORY}{progress}."
+    else:
+        published = f"[{source}](https://huggingface.co/{source})"
+        origin = (
+            f"Started from the weights of {published} and trained with "
+            f"{REPOSITORY}{progress}."
+            if trained
+            else f"Its weights are those of {published}, written by {REPOSITORY}."
+        )
     header = CARD_HEADER.format(
         name=name,
+        base_model=f"base_model: {source}\n" if source else "",
+        origin=origin,
         tags="- code\n" if tokenizer.has_code_tokens else "",
         parameters=config.parameter_count()["total"],
         n_layer=config.n_layer,
@@ -268,9 +326,40 @@ def model_card(
         n_kv_head=config.n_kv_head,
         block_size=config.block_size,
         vocab_size=config.vocab_size,
-        progress=progress,
     )
-    return header + (CARD_CODE if tokenizer.has_code_tokens else CARD_TEXT)
+    if not tokenizer.has_code_tokens:
+        return header + CARD_TEXT
+    if checkpoint.get("train_config", {}).get("prompt_format") == "single-file-python":
+        return header + CARD_PYTHON
+    # A published model has not seen the edit prompt until it is trained here
+    if source is None or trained:
+        return header + CARD_TRAINED_HERE + CARD_FILL + CARD_CHANGE + CARD_CONTINUE
+    return header + CARD_PUBLISHED + CARD_FILL + CARD_CONTINUE
+
+
+def weight_files(
+    tensors: Dict[str, torch.Tensor],
+) -> Dict[str, Dict[str, torch.Tensor]]:
+    """The weights by the file they are written to, under transformers' names.
+
+    One file, or parts of at most SHARD_BYTES for a model larger than that:
+    safetensors holds a whole file in memory to write it.
+    """
+    parts: List[Dict[str, torch.Tensor]] = [{}]
+    held = 0
+    for name, tensor in tensors.items():
+        size = tensor.numel() * tensor.element_size()
+        if parts[-1] and held + size > SHARD_BYTES:
+            parts.append({})
+            held = 0
+        parts[-1][name] = tensor
+        held += size
+    if len(parts) == 1:
+        return {"model.safetensors": parts[0]}
+    return {
+        f"model-{number:05d}-of-{len(parts):05d}.safetensors": part
+        for number, part in enumerate(parts, start=1)
+    }
 
 
 def write_hugging_face(
@@ -283,12 +372,30 @@ def write_hugging_face(
     """Write the directory transformers and mlx_lm load a Llama from."""
     from safetensors.torch import save_file
 
-    tensors = llama_tensors(checkpoint["model_state_dict"], config.n_layer)
-    save_file(
-        {name: tensor.contiguous() for name, tensor in tensors.items()},
-        str(output_dir / "model.safetensors"),
-        metadata={"format": "pt"},
-    )
+    tensors = llama_tensors(checkpoint["model_state_dict"], config)
+    index_file = output_dir / "model.safetensors.index.json"
+    # An earlier export may have written its weights to other files
+    earlier = [output_dir / "model.safetensors", index_file]
+    for old in (*earlier, *output_dir.glob("model-*-of-*.safetensors")):
+        old.unlink(missing_ok=True)
+    files = weight_files(tensors)
+    for file, part in files.items():
+        save_file(
+            {name: tensor.contiguous() for name, tensor in part.items()},
+            str(output_dir / file),
+            metadata={"format": "pt"},
+        )
+    if len(files) > 1:
+        index = {
+            "metadata": {
+                "total_size": sum(
+                    t.numel() * t.element_size() for t in tensors.values()
+                )
+            },
+            "weight_map": {name: file for file, part in files.items() for name in part},
+        }
+        with open(index_file, "w") as f:
+            json.dump(index, f, indent=2)
 
     settings = tokenizer_config(config, tokenizer)
     if settings["add_bos_token"]:
@@ -303,7 +410,10 @@ def write_hugging_face(
         shutil.copy2(tokenizer_file, output_dir / "tokenizer.json")
 
     for name, content in (
-        ("config.json", llama_config(config, tokenizer)),
+        (
+            "config.json",
+            llama_config(config, tokenizer, tensors["model.embed_tokens.weight"].dtype),
+        ),
         ("tokenizer_config.json", settings),
         ("generation_config.json", generation_config(tokenizer)),
     ):
@@ -311,6 +421,13 @@ def write_hugging_face(
             json.dump(content, f, indent=2)
     card = model_card(output_dir.parent.name, config, tokenizer, checkpoint)
     (output_dir / "README.md").write_text(card, encoding="utf-8")
+
+
+def splits_like_gpt2(tokenizer_file: Path) -> bool:
+    """Whether a tokenizer splits text the way GPT-2's does before it merges."""
+    with open(tokenizer_file, encoding="utf-8") as f:
+        split = json.load(f).get("pre_tokenizer") or {}
+    return split.get("type") == "ByteLevel" and split.get("use_regex", True)
 
 
 def vocabulary(tokenizer_file: Path) -> Tuple[List[str], List[bool], List[str]]:
@@ -332,13 +449,20 @@ def write_gguf(
     tensors: Dict[str, torch.Tensor],
     tokenizer: HFTokenizer,
     tokenizer_file: Path,
+    *,
+    q8_0: bool = False,
+    guard: Callable[[], None] | None = None,
 ) -> None:
     """Write the model and its tokenizer as one GGUF file for llama.cpp."""
     import gguf
 
     writer = gguf.GGUFWriter(str(path), "llama")
-    writer.add_name(path.parent.parent.name)
-    writer.add_file_type(gguf.LlamaFileType.ALL_F32)
+    writer.add_name(path.stem if q8_0 else path.parent.parent.name)
+    if q8_0:
+        writer.add_file_type(gguf.LlamaFileType.MOSTLY_Q8_0)
+        writer.add_quantization_version(gguf.GGML_QUANT_VERSION)
+    else:
+        writer.add_file_type(gguf.LlamaFileType.ALL_F32)
     writer.add_vocab_size(config.vocab_size)
     writer.add_context_length(config.block_size)
     writer.add_embedding_length(config.n_embd)
@@ -347,11 +471,18 @@ def write_gguf(
     writer.add_head_count(config.n_head)
     writer.add_head_count_kv(config.n_kv_head)
     writer.add_layer_norm_rms_eps(RMS_NORM_EPS)
-    writer.add_rope_freq_base(ROPE_BASE)
+    writer.add_rope_freq_base(config.rope_base)
     writer.add_rope_dimension_count(config.head_dim)
 
     # A byte-level BPE with GPT-2's rule for splitting text before merging,
     # which is what train_autocomplete_tokenizer.py builds.
+    if not splits_like_gpt2(tokenizer_file):
+        raise ValueError(
+            f"{tokenizer_file} was not built by train_autocomplete_tokenizer.py, "
+            "and this writer knows no other way of splitting text. Convert the "
+            "directory written here with llama.cpp's convert_hf_to_gguf.py, "
+            "which knows the tokenizers of published models."
+        )
     tokens, special, merges = vocabulary(tokenizer_file)
     settings = tokenizer_config(config, tokenizer)
     writer.add_tokenizer_model("gpt2")
@@ -369,16 +500,28 @@ def write_gguf(
     writer.add_add_eos_token(False)
     if "chat_template" in settings:
         writer.add_chat_template(settings["chat_template"])
+        if q8_0:
+            writer.add_eot_token_id(tokenizer.special_id("<|im_end|>"))
 
     names = gguf.get_tensor_name_map(gguf.MODEL_ARCH.LLAMA, config.n_layer)
     for name, tensor in tensors.items():
-        if name.endswith("q_proj.weight"):
+        if guard is not None:
+            guard()
+        if ".q_proj." in name:
             tensor = interleave_rotary_pairs(tensor, config.n_head)
-        elif name.endswith("k_proj.weight"):
+        elif ".k_proj." in name:
             tensor = interleave_rotary_pairs(tensor, config.n_kv_head)
-        gguf_name = names.get_name(name, try_suffixes=(".weight",))
-        writer.add_tensor(gguf_name, tensor.float().numpy())
+        gguf_name = names.get_name(name, try_suffixes=(".weight", ".bias"))
+        data = tensor.float().numpy()
+        if q8_0 and tensor.ndim == 2:
+            # Quantize one matrix at a time; keep the 1D RMS scales in FP32.
+            kind = gguf.GGMLQuantizationType.Q8_0
+            writer.add_tensor(gguf_name, gguf.quantize(data, kind), raw_dtype=kind)
+        else:
+            writer.add_tensor(gguf_name, data)
 
+    if guard is not None:
+        guard()
     writer.write_header_to_file()
     writer.write_kv_data_to_file()
     writer.write_tensors_to_file()
@@ -392,9 +535,9 @@ def interleave_rotary_pairs(weight: torch.Tensor, n_head: int) -> torch.Tensor:
     llama.cpp rotates neighbours. Interleaving the two halves of every head's
     output features makes the same pairs neighbours.
     """
-    rows, columns = weight.shape
-    halves = weight.reshape(n_head, 2, rows // n_head // 2, columns)
-    return halves.transpose(1, 2).reshape(rows, columns)
+    rows = weight.shape[0]
+    halves = weight.reshape(n_head, 2, rows // n_head // 2, -1)
+    return halves.transpose(1, 2).reshape(weight.shape)
 
 
 def export(
@@ -410,7 +553,7 @@ def export(
     write_hugging_face(output_dir, config, checkpoint, tokenizer, tokenizer_file)
     logger.info(f"Wrote a LlamaForCausalLM to {output_dir}")
     if gguf:
-        tensors = llama_tensors(checkpoint["model_state_dict"], config.n_layer)
+        tensors = llama_tensors(checkpoint["model_state_dict"], config)
         write_gguf(
             output_dir / "model.gguf", config, tensors, tokenizer, tokenizer_file
         )

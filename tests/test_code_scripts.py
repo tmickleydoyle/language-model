@@ -488,7 +488,7 @@ class TestExportLlama:
         assert "<|fim_prefix|>" not in (output / "README.md").read_text()
 
     def test_every_weight_is_exported(self, llama):
-        tensors = export_llama.llama_tensors(llama.state_dict(), llama.config.n_layer)
+        tensors = export_llama.llama_tensors(llama.state_dict(), llama.config)
 
         exported = {tensor.data_ptr() for tensor in tensors.values()}
         assert all(parameter.data_ptr() in exported for parameter in llama.parameters())

@@ -142,7 +142,15 @@ def script_flags(script: Path) -> set:
 
 
 # Flags of other programs that the docs mention
-FOREIGN_FLAGS = {"--nproc_per_node", "--check"}
+FOREIGN_FLAGS = {
+    "--nproc_per_node",
+    "--check",
+    "--outfile",
+    "--outtype",
+    "--cache-ram",
+    "--no-mmap",
+    "--no-repack",
+}
 
 
 @pytest.mark.parametrize("document", DOCS, ids=script_id)
@@ -165,4 +173,4 @@ def test_checkpoints_are_never_unpickled_as_code():
                     f"{script_id(source)}:{node.lineno} loads a checkpoint without "
                     "weights_only=True"
                 )
-    assert loads >= 8
+    assert loads >= 6

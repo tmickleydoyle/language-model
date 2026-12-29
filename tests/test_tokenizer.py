@@ -1,5 +1,7 @@
 """Tests for the tokenizer wrapper."""
 
+import json
+
 import pytest
 
 from language_model.tokenizer_hf import CODE_SPECIAL_TOKENS, HFTokenizer
@@ -94,3 +96,50 @@ def test_special_token_names_in_source_text_stay_text(code_tokenizer):
 def test_missing_tokenizer_is_reported(tmp_path):
     with pytest.raises(FileNotFoundError):
         HFTokenizer(tmp_path / "nowhere")
+
+
+def test_a_tokenizer_that_came_with_a_model_names_its_own_special_tokens(
+    code_tokenizer_dir,
+):
+    """In the file transformers reads them from: no <bos>, another token ends a text."""
+    settings = {
+        "bos_token": None,
+        "unk_token": None,
+        "eos_token": {"content": "<|im_end|>"},
+        "pad_token": "<|fim_pad|>",
+    }
+    (code_tokenizer_dir / "tokenizer_config.json").write_text(json.dumps(settings))
+
+    tokenizer = HFTokenizer(code_tokenizer_dir)
+
+    assert tokenizer.EOS_TOKEN_ID == tokenizer.special_id("<|im_end|>")
+    assert tokenizer.PAD_TOKEN_ID == tokenizer.special_id("<|fim_pad|>")
+    assert tokenizer.BOS_TOKEN_ID is None and tokenizer.UNK_TOKEN_ID is None
+
+
+def test_a_tokenizer_with_no_token_to_end_a_text_is_refused(code_tokenizer_dir):
+    settings = {"eos_token": "<|not_there|>"}
+    (code_tokenizer_dir / "tokenizer_config.json").write_text(json.dumps(settings))
+
+    with pytest.raises(ValueError, match="to end a text"):
+        HFTokenizer(code_tokenizer_dir)
+
+
+def test_a_token_name_in_source_is_text_however_the_tokenizer_marks_it(
+    code_tokenizer_dir,
+):
+    """Published tokenizers do not mark their fill-in-the-middle tokens as special."""
+    file = code_tokenizer_dir / "tokenizer.json"
+    spec = json.loads(file.read_text())
+    for added in spec["added_tokens"]:
+        added["special"] = added["content"] in ("<pad>", "<unk>", "<bos>", "<eos>")
+    file.write_text(json.dumps(spec))
+    tokenizer = HFTokenizer(code_tokenizer_dir)
+    source = "const marker = '<|fim_middle|>' // or <eos>"
+
+    ids = tokenizer.encode_literal(source)
+
+    assert tokenizer.special_id("<|fim_middle|>") not in ids
+    assert tokenizer.EOS_TOKEN_ID not in ids
+    assert tokenizer.decode(ids) == source
+    assert tokenizer.special_id("<|fim_middle|>") in tokenizer.encode(source)

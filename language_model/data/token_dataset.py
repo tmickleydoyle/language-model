@@ -11,12 +11,15 @@ first token, such as a fill-in-the-middle prompt and its answer, records where
 each sample starts, and training then only begins a window there.
 """
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import torch
+
+from ..model.gpt import IGNORE_INDEX
 
 META_FILE = "meta.json"
 STARTS_DTYPE = np.dtype(np.uint64)
@@ -63,11 +66,14 @@ def write_meta(
     token_counts: Dict[str, int],
     tokenizer: Optional[str] = None,
     window_starts: Optional[Dict[str, int]] = None,
+    target_mask: bool = False,
 ) -> None:
     """Describe the token files in ``data_dir`` (one ``<split>.bin`` per split).
 
     ``tokenizer`` is the fingerprint of the tokenizer that produced them, and
     ``window_starts`` the number of entries in each split's ``<split>.idx``.
+    With ``target_mask``, one byte in ``<split>.mask`` selects each token
+    as a training target (1) or context only (0).
     """
     meta: Dict[str, Any] = {
         "vocab_size": vocab_size,
@@ -77,6 +83,8 @@ def write_meta(
     }
     if window_starts is not None:
         meta["window_starts"] = window_starts
+    if target_mask:
+        meta["target_mask"] = True
     with open(Path(data_dir) / META_FILE, "w") as f:
         json.dump(meta, f, indent=2)
 
@@ -111,6 +119,17 @@ class TokenDataset:
                 f"records {meta['tokens'][split]:,}; the file is truncated or stale"
             )
 
+        # A mask byte refers to the token at the same file offset, not the
+        # preceding token that predicts it. Never change the input context.
+        self.target_mask: Optional[np.ndarray] = None
+        if meta.get("target_mask"):
+            mask = np.memmap(data_dir / f"{split}.mask", dtype=np.uint8, mode="r")
+            if len(mask) != len(self.tokens) or mask.max() != 1:
+                raise ValueError(
+                    f"Invalid {split}.mask: expected a binary target mask matching the tokens"
+                )
+            self.target_mask = mask
+
         self.starts: Optional[np.ndarray] = None
         if "window_starts" in meta:
             starts = np.fromfile(data_dir / f"{split}.idx", dtype=STARTS_DTYPE)
@@ -127,6 +146,16 @@ class TokenDataset:
                 f"{split} split has {len(self.tokens):,} tokens, too few for "
                 f"block_size {block_size}"
             )
+
+    def completion_fingerprint(self) -> Optional[str]:
+        """A different mask can change the objective without changing token counts."""
+        if self.target_mask is None:
+            return None
+        digest = hashlib.sha256()
+        for data in (self.tokens, self.target_mask, self.starts):
+            if data is not None:
+                digest.update(data.data)
+        return digest.hexdigest()
 
     def __len__(self) -> int:
         """Number of distinct windows."""
@@ -150,4 +179,10 @@ class TokenDataset:
             chunk = chunk.pin_memory().to(device, non_blocking=True)
         else:
             chunk = chunk.to(device)
-        return chunk[:, :-1], chunk[:, 1:]
+        targets = chunk[:, 1:]
+        if self.target_mask is not None:
+            ignore = torch.from_numpy(self.target_mask[window[:, 1:]] == 0)
+            if ignore.all():
+                raise ValueError("No target tokens in the sampled batch")
+            targets = targets.masked_fill(ignore.to(device), IGNORE_INDEX)
+        return chunk[:, :-1], targets

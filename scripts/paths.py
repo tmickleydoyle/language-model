@@ -18,3 +18,6 @@ CODE_TOKENIZER = PROJECT_ROOT / "models" / "tokenizer_code"
 CODE_DATA = PROJECT_ROOT / "data" / "code"
 CODE_TOKENS = PROJECT_ROOT / "data" / "tokenized_code"
 CODE_MODEL = PROJECT_ROOT / "code_model"
+
+# Published models, downloaded by import_hf_model.py
+PRETRAINED_MODELS = PROJECT_ROOT / "models" / "pretrained"

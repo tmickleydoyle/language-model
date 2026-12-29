@@ -1,5 +1,9 @@
 # language-model
 
+**[tmd1-2b: Python and analytics on Ollama](releases/tmd1-2b/README.md)** —
+model details, import recipe, tested examples and limitations for the experimental
+1.99B-parameter GGUF. Weights are not stored in Git.
+
 A decoder-only transformer in PyTorch with one block design from 2 million to
 2 trillion parameters, a training loop that resumes where it stopped, and a
 prompt autocomplete that learns from what you send it.
