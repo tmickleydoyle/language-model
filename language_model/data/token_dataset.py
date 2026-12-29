@@ -124,7 +124,7 @@ class TokenDataset:
         self.target_mask: Optional[np.ndarray] = None
         if meta.get("target_mask"):
             mask = np.memmap(data_dir / f"{split}.mask", dtype=np.uint8, mode="r")
-            if len(mask) != len(self.tokens) or mask.max() != 1:
+            if len(mask) != len(self.tokens) or np.max(mask) != 1:
                 raise ValueError(
                     f"Invalid {split}.mask: expected a binary target mask matching the tokens"
                 )

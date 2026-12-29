@@ -50,6 +50,13 @@ def highest_total(grouped):
     return min(grouped, key=lambda k: (-math.fsum(grouped[k]), k))
 
 
+def weighted_mean(values, weights):
+    total = math.fsum(weights)
+    if not total:
+        return None
+    return math.fsum(x * w for x, w in zip(values, weights, strict=True)) / total
+
+
 def contracts():
     # type, task for teacher, independent oracle and accepted local expressions.
     # No teacher code is evaluated, including after a successful match.
@@ -235,7 +242,7 @@ def contracts():
     yield (
         "pair",
         "weighted mean of A using B as nonnegative weights; null when total weight is zero",
-        lambda x, y: statistics.fmean(x, weights=y) if sum(y) else None,
+        weighted_mean,
         "sum(x*y for x,y in zip(a,b))/sum(b) if sum(b) else None",
         "sum(x*y for x,y in zip(a,b))/sum(b) if sum(b)!=0 else None",
     )
