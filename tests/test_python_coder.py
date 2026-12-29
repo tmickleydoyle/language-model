@@ -164,10 +164,9 @@ def test_agent_stream_with_small_scratch_model(
 
 def test_python_shape_and_guard(monkeypatch):
     assert train_python.shape(16384).parameter_count()["total"] == 1991395584
-    monkeypatch.setattr(
-        subprocess,
-        "check_output",
-        lambda *a,
-        **kw: "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 1024.\nSwapouts: 2.\n",
+    vm_stat = (
+        "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
+        "Pages free: 1024.\nSwapouts: 2.\n"
     )
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: vm_stat)
     assert train_python.vm_bytes() == {"Pages free": 16777216, "Swapouts": 32768}

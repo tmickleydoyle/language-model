@@ -435,6 +435,10 @@ def plans():
 
 
 def list_contracts():
+    def nullable_mean(values):
+        numbers = [x for x in values if x is not None]
+        return statistics.mean(numbers) if numbers else None
+
     for task in contracts():
         if task[0] in ("numbers", "category", "nullable"):
             yield task
@@ -469,9 +473,7 @@ def list_contracts():
     yield (
         "nullable",
         "mean of A ignoring nulls, return null when all null",
-        lambda z: statistics.mean(x for x in z if x is not None)
-        if any(x is not None for x in z)
-        else None,
+        nullable_mean,
         "statistics.mean(x for x in a if x is not None) if any(x is not None for x in a) else None",
         "statistics.mean([x for x in a if x is not None]) if any(x is not None for x in a) else None",
     )
