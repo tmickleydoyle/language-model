@@ -6,6 +6,10 @@ It can request a statistics operation from an application, but plain chat is
 not a reliable calculator. The model card includes download instructions,
 a tested example and evaluation results. Weights are not stored in Git.
 
+The [v1.1 training recipe](releases/tmd1-2b-v1.1/README.md) targets complete
+Python command-line reports with a 4,096-token context. It is not a released
+checkpoint.
+
 A decoder-only transformer in PyTorch with one block design from 2 million to
 2 trillion parameters, a training loop that resumes where it stopped, and a
 prompt autocomplete that learns from what you send it.
