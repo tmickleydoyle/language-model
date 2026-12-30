@@ -19,20 +19,28 @@ from scripts.complete_python import mapped_model
 from scripts.download_python_data import sha256
 from scripts.export_llama import interleave_rotary_pairs, llama_names
 from scripts.import_hf_model import model_state
+from scripts.prepare_applications import CONTEXT, OUTPUT, TOKENIZER
 from scripts.qwen_lora import TARGETS, LoRA, undo_interleave, unpack
 from scripts.train_python import shape
 
 BASE = "b0a5cb2793488e967620abee2d6b993c7a28ceaf6036a0da3427afcc6d2ca8c6"
+APPLICATION_BASE = "103bd6b0cfc22d9ab92893ddfbef212fd33a9e66e450bbc153caf98934d70d36"
+# Static NTK scaling for 64-dimensional heads. Round once so the GGUF and
+# PyTorch use the same value, rather than changing the scale during decoding.
+APPLICATION_THETA = round(10000 * (CONTEXT / 1024) ** (64 / 62))
 RANK = 32
 DEPTH = 3
 
 
-def decoder(path, guard):
+def decoder(path, guard, *, applications=False):
     import gguf
 
-    if sha256(path) != BASE:
-        raise ValueError("Expected the verified scratch tool GGUF")
+    if sha256(path) != (APPLICATION_BASE if applications else BASE):
+        raise ValueError("Expected the verified GGUF for this continuation")
     cfg = shape(16384)
+    if applications:
+        cfg.block_size = CONTEXT
+        cfg.rope_base = APPLICATION_THETA
     reader = gguf.GGUFReader(path)
     tensors = {t.name: t for t in reader.tensors}
     mapping = gguf.get_tensor_name_map(gguf.MODEL_ARCH.LLAMA, cfg.n_layer)
@@ -101,7 +109,7 @@ def cache(model, rows, positions, guard):
     return features
 
 
-def train(base, tokenizer, data, output, guard):
+def train(base, tokenizer, data, output, guard, *, applications=False):
     guard()
     if output.exists():
         raise FileExistsError(output)
@@ -109,16 +117,40 @@ def train(base, tokenizer, data, output, guard):
     torch.set_num_threads(3)
     tok = HFTokenizer(tokenizer)
     records = []
-    rows, splits, positions = practice.read_data(data, tok, 1024, records=records)
+    limit = CONTEXT if applications else 1024
+    if applications:
+        tok.check_fingerprint(TOKENIZER, "v1.1")
+        manifest = json.loads((data / "source.json").read_text())
+        if (manifest.get("context"), manifest.get("max_new_tokens")) != (limit, OUTPUT):
+            raise ValueError("Expected v1.1 application data")
+    rows, splits, positions = practice.read_data(data, tok, limit, records=records)
+    if applications:
+        seen = set()
+        for indices in splits.values():
+            programs = set()
+            for i in indices:
+                ids, labels, _ = rows[i]
+                targets = int((labels != practice.IGNORE_INDEX).sum())
+                if targets > OUTPUT or len(ids) + 1 - targets > limit - OUTPUT:
+                    raise ValueError(
+                        "Request or completion exceeds the application budget"
+                    )
+                if records[i]["kind"] == "application":
+                    if targets <= 1024:
+                        raise ValueError("Expected a complete long application")
+                    programs.add(records[i]["answer"])
+            if not programs or programs & seen:
+                raise ValueError("Missing or overlapping application targets")
+            seen.update(programs)
     if positions > 350000 or practice.DEPTH != 2:
         raise ValueError("Unexpected feature budget or practice depth")
-    model = decoder(base, guard)
+    model = decoder(base, guard, applications=applications)
     params = attach(model, DEPTH, RANK)
     if len(params) != 2 * DEPTH * len(TARGETS):
         raise ValueError("Wrong adapter targets")
     output.mkdir()
     meta = dict(
-        base=BASE,
+        base=APPLICATION_BASE if applications else BASE,
         rank=RANK,
         depth=DEPTH,
         positions=positions,
@@ -126,6 +158,8 @@ def train(base, tokenizer, data, output, guard):
         course=sha256(data / "source.json"),
         seed=practice.SEED,
     )
+    if applications:
+        meta.update(context=limit, rope_base=APPLICATION_THETA, max_new_tokens=OUTPUT)
     logging.info("Run %s", meta)
     features = cache(model, rows, positions, guard)
     # Keep just the trainable tail and the frozen tied projection in memory.
@@ -218,9 +252,18 @@ def train(base, tokenizer, data, output, guard):
             )
         )
         logging.info("Validation %s", history[-1])
-        if best is None or (score, -total) > best[0]:
+        # Exact matches on short tool replies should not decide the long-file
+        # checkpoint when every application still has a token error.
+        if applications:
+            complete = sum(
+                ok for i, ok in hits.items() if records[i]["kind"] == "application"
+            )
+            selection = (complete, -total, score)
+        else:
+            selection = (score, -total)
+        if best is None or selection > best[0]:
             best = (
-                (score, -total),
+                selection,
                 epoch,
                 {name: p.detach().clone() for name, p in params.items()},
             )

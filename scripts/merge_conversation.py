@@ -12,7 +12,14 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from scripts.download_python_data import sha256
-from scripts.train_conversation import BASE, DEPTH, RANK
+from scripts.prepare_applications import CONTEXT, OUTPUT
+from scripts.train_conversation import (
+    APPLICATION_BASE,
+    APPLICATION_THETA,
+    BASE,
+    DEPTH,
+    RANK,
+)
 
 
 def merged_matrix(source, left, right, multiplier):
@@ -30,9 +37,16 @@ def assemble(base, pilot, guard=lambda: None):
 
     metrics = json.loads((pilot / "metrics.json").read_text())
     path = pilot / "adapter.gguf"
+    applications = metrics["base"] == APPLICATION_BASE
+    if applications and (
+        metrics.get("context"),
+        metrics.get("rope_base"),
+        metrics.get("max_new_tokens"),
+    ) != (CONTEXT, APPLICATION_THETA, OUTPUT):
+        raise ValueError("Incorrect v1.1 training settings")
     if (
-        metrics["base"] != BASE
-        or sha256(base) != BASE
+        metrics["base"] not in (BASE, APPLICATION_BASE)
+        or sha256(base) != metrics["base"]
         or sha256(path) != metrics["adapter"]
     ):
         raise ValueError("Expected matching base and adapter digests")
@@ -55,7 +69,7 @@ def assemble(base, pilot, guard=lambda: None):
     if set(updates) != {f"{key}.lora_{side}" for side in "ab" for key in targets}:
         raise ValueError("Unexpected layers")
     writer = gguf.GGUFWriter(None, "llama")
-    writer.add_name("tmd1-2b-conversation")
+    writer.add_name("tmd1-2b-v1.1" if applications else "tmd1-2b-conversation")
     writer.add_file_type(gguf.LlamaFileType.MOSTLY_Q5_0)
     for key, f in model.fields.items():
         if key.startswith("GGUF.") or key in (
@@ -64,14 +78,22 @@ def assemble(base, pilot, guard=lambda: None):
             "general.file_type",
         ):
             continue
-        writer.add_key_value(key, f.contents(), *f.types)
+        if applications and key == "llama.context_length":
+            writer.add_context_length(CONTEXT)
+        elif applications and key == "llama.rope.freq_base":
+            writer.add_rope_freq_base(APPLICATION_THETA)
+        else:
+            writer.add_key_value(key, f.contents(), *f.types)
     q = gguf.GGMLQuantizationType
     for t in model.tensors:
         guard()
         layer = t.name.split(".")[1] if t.name.startswith("blk.") else None
         tail = layer is not None and int(layer) >= first
+        # v1.1 starts from the published mixed-precision decoder. Requantizing
+        # its frozen Q5_0 blocks would introduce another lossy round trip.
         if (
-            t.tensor_type == q.F32
+            (applications and t.name not in targets)
+            or t.tensor_type == q.F32
             or t.name == "token_embd.weight"
             or tail
             and t.name not in targets
